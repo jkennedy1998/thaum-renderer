@@ -55,6 +55,10 @@ pub mod data_lanes;
 pub mod debug_log;
 #[path = "modules/module.rs"]
 pub mod module;
+#[path = "modules/shared/module-connectors/module_connectors.rs"]
+pub mod module_connectors;
+#[path = "modules/shared/module-connectors/connector_stack.rs"]
+pub mod connector_stack;
 #[path = "modules/shared/module-gizmos/module_gizmos.rs"]
 pub mod module_gizmos;
 #[path = "modules/shared/panel-chrome/panel_chrome.rs"]
@@ -116,11 +120,10 @@ pub use cell_graphic::{
     facing_from_portable_name, facing_portable_name, list_available_typeface_ids,
     load_sided_declaration, orientation_portable_key, parse_sided_declaration,
     parse_typeface_declaration, roll_from_portable_name, roll_portable_name,
-    sided_declaration_json, CellGraphic,
-    FacingVariant, GlyphCellProfile, GlyphFontSet, GlyphTileRaster, OrientationVariant,
-    SideGraphic, SidedDeclarationError, SidedGraphic, SpriteAtlasSet, SpriteGraphic,
-    SpriteTileRaster, TypefaceDeclaration, TypefaceDeclarationError, TypefaceSpacing,
-    GLYPH_TILE_HEIGHT, GLYPH_TILE_WIDTH, SIDED_DECLARATION_FACING_VOCABULARY,
+    sided_declaration_json, CellGraphic, FacingVariant, GlyphCellProfile, GlyphFontSet,
+    GlyphTileRaster, OrientationVariant, SideGraphic, SidedDeclarationError, SidedGraphic,
+    SpriteAtlasSet, SpriteGraphic, SpriteTileRaster, TypefaceDeclaration, TypefaceDeclarationError,
+    TypefaceSpacing, GLYPH_TILE_HEIGHT, GLYPH_TILE_WIDTH, SIDED_DECLARATION_FACING_VOCABULARY,
     SIDED_DECLARATION_FORMAT_TAG, SIDED_DECLARATION_ROLL_VOCABULARY, SIDED_DECLARATION_VERSION,
     TYPEFACE_DECLARATION_FORMAT_TAG, TYPEFACE_DECLARATION_VERSION,
 };
@@ -140,7 +143,7 @@ pub use cell_texture::CellTexture;
 pub use cell_warble::CellWarble;
 pub use cell_weight::CellWeight;
 pub use click_timing::{DoubleClick, DOUBLE_CLICK_WINDOW};
-pub use color_block_module::ColorBlockModule;
+pub use color_block_module::{ColorBlockLink, ColorBlockModule};
 pub use color_picker_module::ColorPickerModule;
 pub use command_bar::{
     CommandBar, CommandBarButton, CommandBarClickOutcome, CommandBarLayout,
@@ -159,6 +162,8 @@ pub use data_lanes::DataLanes;
 pub use module::{
     BlankPanelModule, Module, ModulePointerButton, ModulePointerEvent, ModuleRect, ModuleRegistry,
 };
+pub use module_connectors::{ConnectorSide, ConnectorVisualState, ModuleConnector};
+pub use connector_stack::ConnectorStack;
 pub use module_gizmos::{
     char_button_cell, title_hotspot, GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState, ResizeEdge,
 };
