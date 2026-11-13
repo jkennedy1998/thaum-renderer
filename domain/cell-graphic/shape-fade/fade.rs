@@ -235,7 +235,8 @@ impl ShapeFade {
         weight: CellWeight,
         exclude: Option<char>,
     ) -> Option<(char, f32)> {
-        self.graph_for_weight(weight).nearest_to_excluding(tile, exclude)
+        self.graph_for_weight(weight)
+            .nearest_to_excluding(tile, exclude)
     }
 
     /// `nearest_inked_glyph_at_weight` with one glyph barred from winning
@@ -246,7 +247,8 @@ impl ShapeFade {
         weight: CellWeight,
         exclude: Option<char>,
     ) -> Option<(char, f32)> {
-        self.graph_for_weight(weight).nearest_inked_to_excluding(tile, exclude)
+        self.graph_for_weight(weight)
+            .nearest_inked_to_excluding(tile, exclude)
     }
 
     /// The loaded inked glyph nearest `tile` across EVERY declared render
@@ -289,7 +291,11 @@ impl ShapeFade {
                 } else {
                     graph.nearest_to_excluding(tile, exclude)?
                 };
-                Some((glyph, CellWeight::from_index_clamped(index as i32), distance))
+                Some((
+                    glyph,
+                    CellWeight::from_index_clamped(index as i32),
+                    distance,
+                ))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
     }

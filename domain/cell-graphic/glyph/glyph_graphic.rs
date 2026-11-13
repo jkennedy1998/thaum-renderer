@@ -148,7 +148,9 @@ impl GlyphFontSet {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         {
-            return Err("typeface id must contain only lowercase letters, digits, and hyphens".to_owned());
+            return Err(
+                "typeface id must contain only lowercase letters, digits, and hyphens".to_owned(),
+            );
         }
         let declaration_path = asset_root
             .join("typefaces")

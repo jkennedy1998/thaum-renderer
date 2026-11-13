@@ -12,6 +12,7 @@ Own a generic color-block picker: a renderer-owned floating module that exposes 
 - direct hue-slider click-and-drag plus wheel-scroll hue movement
 - `set_selected_rgb` preserves the continuous wheel-scrolled hue when re-applying the already-committed color, so consumer hand-syncs cannot drag the marker
 - picker-local selected color state and marker drawing
+- optional `ColorBlockLink` publication so an opted-in consumer can use the live selected RGB without owning picker UI
 - base color-cell weight: field and slider color cells draw at weight one so consumers can emphasize selected colors themselves
 - the shared gizmo-bar-backed chrome behavior for this module
 
@@ -38,6 +39,7 @@ Own a generic color-block picker: a renderer-owned floating module that exposes 
 - `ColorBlockModule::clamped()` / `set_clamped(clamped)` — read and toggle index clamping (the widget's backing state; turning clamping back on re-snaps the selection)
 - `ColorBlockModule::selected_rgb()`
 - `ColorBlockModule::set_selected_rgb(rgb)`
+- `ColorBlockLink::new(rgb)` / `selected_rgb()` — shared live selected-color bridge for opted-in consumers
 
 ## interface consumers
 - painter or any future renderer consumer needing arbitrary RGB picking

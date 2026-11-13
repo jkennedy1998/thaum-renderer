@@ -357,7 +357,11 @@ impl PropertyRows {
                         palette.get(UiColorRole::Dimmest)
                     };
                     cells.push(Cell {
-                        position: CellPoint { x: value_x, y, z: 0 },
+                        position: CellPoint {
+                            x: value_x,
+                            y,
+                            z: 0,
+                        },
                         graphic: CellGraphic::Glyph('<'),
                         color: arrow_color,
                         weight: CellWeight::from_index_clamped(1),
@@ -824,7 +828,9 @@ mod tests {
         };
         assert_eq!(glyphs(value_x), Some('<'));
         assert_eq!(glyphs(value_x + value_width - 1), Some('>'));
-        assert!(cells.iter().any(|cell| matches!(cell.graphic, CellGraphic::Glyph('t'))));
+        assert!(cells
+            .iter()
+            .any(|cell| matches!(cell.graphic, CellGraphic::Glyph('t'))));
     }
 
     #[test]

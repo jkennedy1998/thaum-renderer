@@ -6,7 +6,10 @@
 //! compact (one cell per node), which is what makes the shared-border packing
 //! possible at all.
 
-use crate::{Cell, CellGraphic, CellPoint, CellWeight, ConnectorSide, ModuleRect, UiColorRole, UiPalette};
+use crate::{
+    Cell, CellColor, CellGraphic, CellPoint, CellWeight, ConnectorSide, ConnectorVisualState,
+    ModuleConnector, ModuleRect, UiColorRole, UiPalette,
+};
 
 /// Vertical packing of 3×3 connector nodes: `n` nodes span `2n + 1` rows,
 /// bottom-up, with every interior border row shared between neighbors.
@@ -63,15 +66,26 @@ impl ConnectorStack {
                 .contains(&y)
     }
 
-    /// Cells local to `rect`, bottom-up, one 3×3 node per signal with shared
-    /// `┣━┫` borders between neighbors. Same idle skin as a single connector:
-    /// Bright frame, Vivid signal.
-    pub fn cells(&self, rect: ModuleRect, base_y: i32, palette: &UiPalette) -> Vec<Cell> {
+    /// Same as `cells`, but with per-node interaction states (bottom-up,
+    /// `None` entries or a short slice fall back to Idle). States recolor
+    /// frame and signal without changing geometry, matching a single
+    /// connector's presentation vocabulary.
+    pub fn cells_with_states(
+        &self,
+        rect: ModuleRect,
+        base_y: i32,
+        palette: &UiPalette,
+        states: Option<&[ConnectorVisualState]>,
+    ) -> Vec<Cell> {
+        let state_at = |index: usize| {
+            states
+                .and_then(|s| s.get(index))
+                .copied()
+                .unwrap_or(ConnectorVisualState::Idle)
+        };
         let wall_x = self.wall_x(rect);
-        let frame = palette.get(UiColorRole::Bright);
-        let signal = palette.get(UiColorRole::Vivid);
         let mut cells: Vec<Cell> = Vec::new();
-        let mut push = |x: i32, y: i32, ch: char, color: crate::CellColor| {
+        let mut push = |x: i32, y: i32, ch: char, color: CellColor| {
             cells.push(Cell {
                 position: CellPoint {
                     x: x - rect.x0,
@@ -90,32 +104,39 @@ impl ConnectorStack {
             return cells;
         }
 
-        // Bottom cap of the bottom-most node: the pipe continues downward.
-        push(wall_x - 1, base_y, '┗', frame);
-        push(wall_x, base_y, '┳', frame);
-        push(wall_x + 1, base_y, '┛', frame);
+        let cap_frame = palette.get(UiColorRole::Bright);
+        push(wall_x - 1, base_y, '┗', cap_frame);
+        push(wall_x, base_y, '┳', cap_frame);
+        push(wall_x + 1, base_y, '┛', cap_frame);
 
         for (index, ch) in self.signals.iter().enumerate() {
+            let (frame_role, signal_role) = ModuleConnector::roles_for_state(state_at(index));
+            let frame = palette.get(frame_role);
+            let signal = palette.get(signal_role);
             let center_y = Self::center_y(base_y, index);
             push(wall_x - 1, center_y, '┃', frame);
             push(wall_x, center_y, *ch, signal);
             push(wall_x + 1, center_y, '┃', frame);
             if index + 1 < node_count {
-                // Shared border row: bottom cap of this node merged with the
-                // top cap of the next.
-                push(wall_x - 1, center_y + 1, '┣', frame);
-                push(wall_x, center_y + 1, '━', frame);
-                push(wall_x + 1, center_y + 1, '┫', frame);
+                push(wall_x - 1, center_y + 1, '┣', cap_frame);
+                push(wall_x, center_y + 1, '━', cap_frame);
+                push(wall_x + 1, center_y + 1, '┫', cap_frame);
             }
         }
 
-        // Top cap of the top-most node: the pipe continues upward.
         let top_y = base_y + 2 * node_count as i32;
-        push(wall_x - 1, top_y, '┏', frame);
-        push(wall_x, top_y, '┻', frame);
-        push(wall_x + 1, top_y, '┓', frame);
+        push(wall_x - 1, top_y, '┏', cap_frame);
+        push(wall_x, top_y, '┻', cap_frame);
+        push(wall_x + 1, top_y, '┓', cap_frame);
 
         cells
+    }
+
+    /// Cells local to `rect`, bottom-up, one 3×3 node per signal with shared
+    /// `┣━┫` borders between neighbors. Same idle skin as a single connector:
+    /// Bright frame, Vivid signal.
+    pub fn cells(&self, rect: ModuleRect, base_y: i32, palette: &UiPalette) -> Vec<Cell> {
+        self.cells_with_states(rect, base_y, palette, None)
     }
 }
 
@@ -205,5 +226,26 @@ mod tests {
         let cells = stack.cells(rect(), 2, &palette);
         assert_eq!(cells[0].color, palette.get(UiColorRole::Bright));
         assert_eq!(cells[4].color, palette.get(UiColorRole::Vivid));
+    }
+
+    #[test]
+    fn hover_state_recolors_only_the_targeted_node() {
+        let palette = UiPalette::default();
+        let stack = ConnectorStack::new(ConnectorSide::Input, vec!['X', 'Y', 'Z']);
+        let cells = stack.cells_with_states(
+            rect(),
+            2,
+            &palette,
+            Some(&[ConnectorVisualState::Idle, ConnectorVisualState::Compatible]),
+        );
+        // Node 0 (rows 0-2 of the group) keeps the idle skin.
+        assert_eq!(cells[4].color, palette.get(UiColorRole::Vivid));
+        // Node 1's frame inverts to Vivid while its signal dims to Bright.
+        let node1 = &cells[9..12];
+        assert_eq!(node1[0].color, palette.get(UiColorRole::Vivid));
+        assert_eq!(node1[1].color, palette.get(UiColorRole::Bright));
+        // Node 2 falls back to idle: Bright frame, Vivid signal.
+        assert_eq!(cells[15].color, palette.get(UiColorRole::Bright));
+        assert_eq!(cells[16].color, palette.get(UiColorRole::Vivid));
     }
 }

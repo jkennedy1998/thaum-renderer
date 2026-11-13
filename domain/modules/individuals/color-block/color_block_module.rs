@@ -1,3 +1,5 @@
+use std::{cell::RefCell, rc::Rc};
+
 use thaum_renderer_tools_color::nearest_rgb_in_collection;
 
 use crate::{
@@ -107,6 +109,28 @@ fn rgb_cell(rgb: [u8; 3]) -> CellColor {
     ])
 }
 
+/// Shared selected-color bridge for a consumer that needs a color block's
+/// live pick without owning its UI.
+pub struct ColorBlockLink {
+    selected_rgb: RefCell<[u8; 3]>,
+}
+
+impl ColorBlockLink {
+    pub fn new(selected_rgb: [u8; 3]) -> Rc<Self> {
+        Rc::new(Self {
+            selected_rgb: RefCell::new(selected_rgb),
+        })
+    }
+
+    pub fn selected_rgb(&self) -> [u8; 3] {
+        *self.selected_rgb.borrow()
+    }
+
+    pub fn set_selected_rgb(&self, rgb: [u8; 3]) {
+        *self.selected_rgb.borrow_mut() = rgb;
+    }
+}
+
 pub struct ColorBlockModule {
     id: String,
     rect: ModuleRect,
@@ -120,6 +144,7 @@ pub struct ColorBlockModule {
     clamped: bool,
     selected_rgb: [u8; 3],
     selected_hsv: HsvColor,
+    selected_link: Option<Rc<ColorBlockLink>>,
     drag_target: Option<DragTarget>,
     gizmos: GizmoBar,
     gizmo_state: GizmoState,
@@ -137,10 +162,26 @@ impl ColorBlockModule {
             clamped: true,
             selected_rgb,
             selected_hsv: rgb_to_hsv(selected_rgb),
+            selected_link: None,
             drag_target: None,
             gizmos: GizmoBar::standard(),
             gizmo_state: GizmoState::new(),
             hidden: false,
+        }
+    }
+
+    /// Publishes every committed selection to one consumer-owned bridge.
+    pub fn with_selected_link(mut self, link: Rc<ColorBlockLink>) -> Self {
+        self.selected_rgb = self.snap_rgb(link.selected_rgb());
+        self.selected_hsv = rgb_to_hsv(self.selected_rgb);
+        link.set_selected_rgb(self.selected_rgb);
+        self.selected_link = Some(link);
+        self
+    }
+
+    fn publish_selected(&self) {
+        if let Some(link) = &self.selected_link {
+            link.set_selected_rgb(self.selected_rgb);
         }
     }
 
@@ -174,6 +215,7 @@ impl ColorBlockModule {
             self.selected_rgb = snapped;
             self.selected_hsv = rgb_to_hsv(snapped);
         }
+        self.publish_selected();
     }
 
     pub fn selected_rgb(&self) -> [u8; 3] {
@@ -191,6 +233,7 @@ impl ColorBlockModule {
         }
         self.selected_rgb = snapped;
         self.selected_hsv = rgb_to_hsv(snapped);
+        self.publish_selected();
     }
 
     fn snap_rgb(&self, rgb: [u8; 3]) -> [u8; 3] {
@@ -210,12 +253,14 @@ impl ColorBlockModule {
         self.selected_hsv.saturation = ratio_at(x, field_x0, field_x1);
         self.selected_hsv.value = ratio_at(y, field_y0, field_y1);
         self.selected_rgb = self.resolve_rgb(self.selected_hsv);
+        self.publish_selected();
     }
 
     fn set_from_hue_slider_point(&mut self, y: i32) {
         let (_, _, field_y0, field_y1, _) = content_layout(self.rect);
         self.selected_hsv.hue = ratio_at(y, field_y0, field_y1);
         self.selected_rgb = self.resolve_rgb(self.selected_hsv);
+        self.publish_selected();
     }
 
     fn scroll_hue(&mut self, delta_y: f32) {
@@ -230,6 +275,7 @@ impl ColorBlockModule {
             })
         .rem_euclid(1.0);
         self.selected_rgb = self.resolve_rgb(self.selected_hsv);
+        self.publish_selected();
     }
 }
 
@@ -678,8 +724,7 @@ mod tests {
             button: ModulePointerButton::Left,
         });
         let raw_pick = module.selected_rgb();
-        assert!(![[0, 0, 0], [255, 0, 0], [255, 255, 255]]
-            .contains(&raw_pick));
+        assert!(![[0, 0, 0], [255, 0, 0], [255, 255, 255]].contains(&raw_pick));
 
         // Toggling back re-snaps the selection to the nearest entry.
         module.on_pointer_event(ModulePointerEvent::Click {
@@ -688,8 +733,7 @@ mod tests {
             button: ModulePointerButton::Left,
         });
         assert!(module.clamped());
-        assert!([[0, 0, 0], [255, 0, 0], [255, 255, 255]]
-            .contains(&module.selected_rgb()));
+        assert!([[0, 0, 0], [255, 0, 0], [255, 255, 255]].contains(&module.selected_rgb()));
     }
 
     #[test]
@@ -712,15 +756,21 @@ mod tests {
         let mut module = ColorBlockModule::new("block", rect(), UiPalette::default())
             .with_indexed_palette(&[[0, 0, 0], [255, 0, 0], [255, 255, 255]]);
         let group = module.draw();
-        let widget_cell = &group.cells
-            [&CellPoint { x: 1 + 8, y: 1, z: 0 }];
+        let widget_cell = &group.cells[&CellPoint {
+            x: 1 + 8,
+            y: 1,
+            z: 0,
+        }];
         assert_eq!(widget_cell.graphic, CellGraphic::Glyph('#'));
         assert_eq!(widget_cell.color, module.palette.get(UiColorRole::Medium));
 
         module.set_clamped(false);
         let group = module.draw();
-        let widget_cell = &group.cells
-            [&CellPoint { x: 1 + 8, y: 1, z: 0 }];
+        let widget_cell = &group.cells[&CellPoint {
+            x: 1 + 8,
+            y: 1,
+            z: 0,
+        }];
         assert_eq!(widget_cell.graphic, CellGraphic::Glyph('*'));
         assert_eq!(widget_cell.color, module.palette.get(UiColorRole::Vivid));
     }

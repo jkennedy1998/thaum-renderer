@@ -55,9 +55,11 @@ impl ScrollbarSpan {
             ScrollbarSpan::Horizontal { y: bar_y, x0, x1 } => {
                 y == *bar_y && (*x0..=*x1).contains(&x)
             }
-            ScrollbarSpan::Vertical { x: bar_x, top, bottom } => {
-                x == *bar_x && (*bottom..=*top).contains(&y)
-            }
+            ScrollbarSpan::Vertical {
+                x: bar_x,
+                top,
+                bottom,
+            } => x == *bar_x && (*bottom..=*top).contains(&y),
         }
     }
 
@@ -210,8 +212,8 @@ impl Scrollbar {
         if travel <= 0 || max_offset == 0 {
             return 0;
         }
-        let offset =
-            (thumb_pos.clamp(0, travel) as f32 * max_offset as f32 / travel as f32).round() as usize;
+        let offset = (thumb_pos.clamp(0, travel) as f32 * max_offset as f32 / travel as f32).round()
+            as usize;
         offset.min(max_offset)
     }
 
@@ -230,7 +232,9 @@ impl Scrollbar {
         graphics: Option<&ScrollbarGraphics>,
         active: bool,
     ) -> Vec<Cell> {
-        self.cells_with_span(self.span, content, viewport, offset, palette, graphics, active)
+        self.cells_with_span(
+            self.span, content, viewport, offset, palette, graphics, active,
+        )
     }
 
     /// The same rendering against a caller-supplied span, for `&self` draw
@@ -252,9 +256,9 @@ impl Scrollbar {
             return Vec::new();
         }
         let track_len = span.track_len();
-        let look = graphics.cloned().unwrap_or_else(|| {
-            ScrollbarGraphics::from_palette(palette, span.axis(), active)
-        });
+        let look = graphics
+            .cloned()
+            .unwrap_or_else(|| ScrollbarGraphics::from_palette(palette, span.axis(), active));
         let thumb_len = Self::thumb_len(track_len, content, viewport);
         let thumb_start = Self::thumb_start(track_len, content, viewport, offset);
         (0..track_len)
@@ -285,9 +289,7 @@ impl Scrollbar {
                     // Occupied end cap and hover/drag each boost every
                     // preset's weight by one (J), clamped by CellWeight.
                     weight: CellWeight::from_index_clamped(
-                        slot.weight.as_index() as i32
-                            + occupied_cap as i32
-                            + active as i32,
+                        slot.weight.as_index() as i32 + occupied_cap as i32 + active as i32,
                     ),
                     ..Cell::default()
                 }
@@ -453,7 +455,11 @@ mod tests {
     }
 
     fn v_span() -> ScrollbarSpan {
-        ScrollbarSpan::Vertical { x: 7, top: 10, bottom: 3 }
+        ScrollbarSpan::Vertical {
+            x: 7,
+            top: 10,
+            bottom: 3,
+        }
     }
 
     #[test]
@@ -722,7 +728,10 @@ mod tests {
             -1.0
         );
         // Vertical bars take only vertical wheel (up = toward the start).
-        assert_eq!(Scrollbar::wheel_steps(1.0, 0.0, ScrollbarAxis::Vertical), 0.0);
+        assert_eq!(
+            Scrollbar::wheel_steps(1.0, 0.0, ScrollbarAxis::Vertical),
+            0.0
+        );
         assert_eq!(
             Scrollbar::wheel_steps(0.0, 1.0, ScrollbarAxis::Vertical),
             -1.0

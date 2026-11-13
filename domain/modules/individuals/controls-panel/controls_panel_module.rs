@@ -2,8 +2,7 @@ use crate::{
     title_hotspot, Cell, CellColor, CellGraphic, CellGroup, CellGroupIntakeBehavior, CellPoint,
     CellWeight, GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState, Hotspot, Module,
     ModulePointerButton, ModulePointerEvent, ModuleRect, PanelChrome, PersistedModuleUiState,
-    Scrollbar, ScrollbarSpan,
-    RawInput, ScrollState, UiColorRole, UiPalette, WorldPoint,
+    RawInput, ScrollState, Scrollbar, ScrollbarSpan, UiColorRole, UiPalette, WorldPoint,
 };
 
 /// One listed control: the named action plus presentation metadata. The
@@ -156,7 +155,9 @@ impl ControlsPanelModule {
         let viewport = self.capacity();
         let max = ScrollState::max_offset(content, viewport);
         let mut offset = self.scroll.offset();
-        let consumed = self.scrollbar.on_down(local_x, local_y, content, viewport, &mut offset);
+        let consumed = self
+            .scrollbar
+            .on_down(local_x, local_y, content, viewport, &mut offset);
         self.scroll.set_offset(offset, max);
         consumed
     }
@@ -167,7 +168,9 @@ impl ControlsPanelModule {
         let viewport = self.capacity();
         let max = ScrollState::max_offset(content, viewport);
         let mut offset = self.scroll.offset();
-        let moved = self.scrollbar.on_drag(local_x, local_y, content, viewport, &mut offset);
+        let moved = self
+            .scrollbar
+            .on_drag(local_x, local_y, content, viewport, &mut offset);
         self.scroll.set_offset(offset, max);
         moved
     }
@@ -413,7 +416,8 @@ impl Module for ControlsPanelModule {
                 }
             }
             ModulePointerEvent::Move { x, y } => {
-                self.scrollbar.note_pointer(x - self.rect.x0, y - self.rect.y0);
+                self.scrollbar
+                    .note_pointer(x - self.rect.x0, y - self.rect.y0);
                 // A live bar drag owns the pointer: follow the thumb, skip
                 // the gizmo drag path entirely.
                 if self.scrollbar.is_dragging() {
@@ -762,7 +766,11 @@ mod tests {
             );
         }
         // The reserved blank row at the content's bottom end stays bar-free.
-        match group.cells.get(&CellPoint { x: bar_x, y: 1, z: 0 }) {
+        match group.cells.get(&CellPoint {
+            x: bar_x,
+            y: 1,
+            z: 0,
+        }) {
             Some(cell) => assert!(!matches!(
                 cell.graphic,
                 CellGraphic::Glyph('┳' | '┻' | '┃' | '║')

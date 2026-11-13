@@ -34,6 +34,8 @@ Own the shared implementation logic that every individual module builds on: gizm
   - default
 - `click-timing/`
   - default
+- `module-connectors/`
+  - default
 
 ## contents
 - `contract.md`
@@ -54,6 +56,7 @@ Own the shared implementation logic that every individual module builds on: gizm
 - `TextEntryField`, described in `text-entry/contract.md`
 - `push_text_cells`, described in `text-cells/contract.md`
 - `DoubleClick`/`DOUBLE_CLICK_WINDOW`, described in `click-timing/contract.md`
+- `ModuleConnector`/`ConnectorVisualState`, described in `module-connectors/contract.md`
 
 ## interface consumers
 - `thaum-renderer/domain/modules/individuals/`
@@ -69,6 +72,7 @@ Own the shared implementation logic that every individual module builds on: gizm
 - `module-gizmos/`'s own tests, described in its contract
 - `scroll-state/`'s own tests, described in its contract
 - `scrollbar/`'s own tests, described in its contract
+- `module-connectors/`'s own tests, described in its contract
 
 ## data
 - none

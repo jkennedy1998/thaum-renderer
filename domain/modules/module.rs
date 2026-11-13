@@ -230,7 +230,9 @@ impl ModuleRegistry {
 
     /// Every visible module's declared backdrop group, in draw order.
     pub fn backdrop_groups(&self) -> Vec<CellGroup> {
-        self.iter().filter_map(|module| module.backdrop_group()).collect()
+        self.iter()
+            .filter_map(|module| module.backdrop_group())
+            .collect()
     }
 
     pub fn persisted_ui_state(&self) -> Vec<PersistedModuleUiState> {

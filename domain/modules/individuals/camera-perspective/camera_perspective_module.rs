@@ -6,7 +6,7 @@ use crate::{
     title_hotspot, Cell, CellGraphic, CellGroup, CellGroupIntakeBehavior, CellPoint, CellWeight,
     GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState, Hotspot, Module, ModulePointerButton,
     ModulePointerEvent, ModuleRect, PanelChrome, ParallaxProfile, PersistedModuleUiState,
-    PropertyRows, Scrollbar, ScrollbarSpan, ScrollState, UiColorRole, UiPalette, WorldPoint,
+    PropertyRows, ScrollState, Scrollbar, ScrollbarSpan, UiColorRole, UiPalette, WorldPoint,
 };
 
 /// One editable perspective knob: a label, wheel fine-step, clamped range,
@@ -563,8 +563,11 @@ impl CameraPerspectiveModule {
         // the row is not the row — that band stays list-scroll and bar
         // space, so the scrollbar column and the right padding never
         // fine-tune a knob or raise its tooltip.
-        let (profile, parallax, quality) =
-            (self.profile.borrow(), self.parallax.borrow(), self.quality.borrow());
+        let (profile, parallax, quality) = (
+            self.profile.borrow(),
+            self.parallax.borrow(),
+            self.quality.borrow(),
+        );
         let (row_x0, row_x1) = self.row_content_span(&profile, &parallax, &quality, index);
         let local_x = x - self.rect.x0;
         (local_x >= row_x0 && local_x <= row_x1).then_some(index)
@@ -587,13 +590,29 @@ impl CameraPerspectiveModule {
                 parallax.enabled,
             )
         } else if index == PARALLAX_STRENGTH_ROW {
-            ("str".to_string(), format!("{:.2}", parallax.strength), parallax.enabled)
+            (
+                "str".to_string(),
+                format!("{:.2}", parallax.strength),
+                parallax.enabled,
+            )
         } else if index == DEPTH_ROW {
-            ("depth".to_string(), format!("{}", self.depth.current()), true)
+            (
+                "depth".to_string(),
+                format!("{}", self.depth.current()),
+                true,
+            )
         } else if index == LAYERS_ROW {
-            ("layers".to_string(), format!("{}", self.layers.current()), true)
+            (
+                "layers".to_string(),
+                format!("{}", self.layers.current()),
+                true,
+            )
         } else if index == ZOOM_ROW {
-            ("zoom".to_string(), format!("{:.2}", self.zoom.current()), true)
+            (
+                "zoom".to_string(),
+                format!("{:.2}", self.zoom.current()),
+                true,
+            )
         } else if index == QUALITY_ROW {
             (
                 "quality".to_string(),
@@ -836,8 +855,11 @@ impl Module for CameraPerspectiveModule {
         let (_, content_y) = PanelChrome::content_origin();
         let (_, content_height) = PanelChrome::content_size(self.rect);
         let top_row_y = content_y + (content_height - 1).max(0);
-        let (profile, parallax, quality) =
-            (self.profile.borrow(), self.parallax.borrow(), self.quality.borrow());
+        let (profile, parallax, quality) = (
+            self.profile.borrow(),
+            self.parallax.borrow(),
+            self.quality.borrow(),
+        );
         for slot in 0..self.available_scroll_rows() {
             let index = self.scroll.offset() + slot;
             if index >= ROW_COUNT {
@@ -847,8 +869,7 @@ impl Module for CameraPerspectiveModule {
             // One tooltip per visible row, bounded to the row's rendered
             // content (J): hovering the panel's right padding must not
             // raise the row's tooltip.
-            let (row_x0, row_x1) =
-                self.row_content_span(&profile, &parallax, &quality, index);
+            let (row_x0, row_x1) = self.row_content_span(&profile, &parallax, &quality, index);
             custom.push(Hotspot::new(
                 ModuleRect {
                     x0: self.rect.x0 + row_x0,
@@ -969,7 +990,11 @@ impl Module for CameraPerspectiveModule {
         if max_scroll > 0 && content_width >= 2 {
             let arrows = [
                 if self.scroll.offset() > 0 { '▲' } else { ' ' },
-                if self.scroll.offset() < max_scroll { '▼' } else { ' ' },
+                if self.scroll.offset() < max_scroll {
+                    '▼'
+                } else {
+                    ' '
+                },
             ];
             for (offset, glyph) in arrows.into_iter().enumerate() {
                 cells.push(Cell {
@@ -1041,7 +1066,8 @@ impl Module for CameraPerspectiveModule {
                 }
             }
             ModulePointerEvent::Move { x, y } => {
-                self.scrollbar.note_pointer(x - self.rect.x0, y - self.rect.y0);
+                self.scrollbar
+                    .note_pointer(x - self.rect.x0, y - self.rect.y0);
                 // A live bar drag owns the pointer: follow the thumb, skip
                 // the gizmo drag path entirely.
                 if self.scrollbar.is_dragging() {
@@ -1359,7 +1385,12 @@ mod tests {
     fn short_rect() -> ModuleRect {
         // 9 tall: content 6 = 5 visible rows plus the reserved bottom hint
         // row, so the 9-row list overflows and scrolls.
-        ModuleRect { x0: 10, y0: 10, x1: 33, y1: 19 }
+        ModuleRect {
+            x0: 10,
+            y0: 10,
+            x1: 33,
+            y1: 19,
+        }
     }
 
     #[test]

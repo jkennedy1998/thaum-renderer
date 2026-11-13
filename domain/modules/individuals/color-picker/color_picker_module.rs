@@ -187,7 +187,8 @@ impl ColorPickerModule {
     /// selection, so pressing `−` again removes the next one. An empty
     /// palette clears the selection.
     pub fn select_display_position(&mut self, order_index: usize) {
-        let count = self.indexed_palette.len();        if count == 0 {
+        let count = self.indexed_palette.len();
+        if count == 0 {
             self.selected_rgb = None;
             return;
         }
@@ -727,7 +728,7 @@ mod tests {
             y: 4,
             button: ModulePointerButton::Left,
         }); // grab right edge
-        // width 6 -> 4 content columns x 5 content rows = 20 capacity < 24
+            // width 6 -> 4 content columns x 5 content rows = 20 capacity < 24
         picker.on_pointer_event(ModulePointerEvent::Move { x: 6, y: 4 });
 
         let group = picker.draw();
@@ -760,8 +761,8 @@ mod tests {
 
     #[test]
     fn footer_rows_keep_the_swatch_grid_out_of_the_reserved_bottom_rows() {
-        let picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default())
-            .with_footer_rows(2);
+        let picker =
+            ColorPickerModule::new("picker", rect(0, 0), UiPalette::default()).with_footer_rows(2);
         let group = picker.draw();
 
         // content is 14x5; a 2-row footer reserve shrinks the grid to 3
@@ -784,8 +785,8 @@ mod tests {
 
     #[test]
     fn a_click_in_a_reserved_footer_row_does_not_select_a_swatch() {
-        let mut picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default())
-            .with_footer_rows(2);
+        let mut picker =
+            ColorPickerModule::new("picker", rect(0, 0), UiPalette::default()).with_footer_rows(2);
 
         // local (6, 2) is inside the reserved footer rows.
         picker.on_pointer_event(ModulePointerEvent::Click {
@@ -905,14 +906,20 @@ mod tests {
 
         picker.select_display_position(1);
         let order = picker.display_order();
-        assert_eq!(picker.selected_rgb(), Some(picker.indexed_palette()[order[1]]));
+        assert_eq!(
+            picker.selected_rgb(),
+            Some(picker.indexed_palette()[order[1]])
+        );
 
         // Past the end clamps to the last slot. (The picker never holds an
         // empty palette: `set_indexed_palette(&[])` re-seeds the canonical
         // default, matching the painter's own non-empty palette policy.)
         picker.select_display_position(99);
         let order = picker.display_order();
-        assert_eq!(picker.selected_rgb(), Some(picker.indexed_palette()[order[2]]));
+        assert_eq!(
+            picker.selected_rgb(),
+            Some(picker.indexed_palette()[order[2]])
+        );
     }
 
     #[test]

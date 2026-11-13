@@ -346,8 +346,7 @@ impl CommandBar {
                 &self.palette,
                 None,
                 self.scrollbar.is_active(),
-            )
-            {
+            ) {
                 cells.push(cell);
             }
         } else {
