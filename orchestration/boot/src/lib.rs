@@ -6,39 +6,48 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use thaum_renderer_breath_fallback_clock::{FALLBACK_BREATH_TICK_DURATION, FallbackBreathClock};
+use thaum_renderer_breath_fallback_clock::{FallbackBreathClock, FALLBACK_BREATH_TICK_DURATION};
 use thaum_renderer_domain::{
-    Camera, CameraProjectedPoint, Cell, CellGroupIntakeBehavior, CellPoint, Composition, DataLanes,
-    FacingRotation, GLYPH_TILE_HEIGHT, GLYPH_TILE_WIDTH, GlyphCellProfile, GlyphFontSet,
-    IndexColorClampEffect, CellWeight,
-    IndexedColor, SideGraphic, SidedGraphic, SpriteAtlasSet, SpriteColorChannel, SpriteTileRaster,
-    WorldPoint, apply_debug_depth_post_effect_to_rgba, apply_debug_texture_post_effect_to_rgba,
+    apply_debug_depth_post_effect_to_rgba, apply_debug_texture_post_effect_to_rgba,
     apply_debug_warble_post_effect_to_rgba, camera_rotation_for_camera,
     encode_relative_depth_to_post_effect_bus, project_flat_2d_world_to_view_plane,
     project_rotating_3d_world_to_view_plane, projected_plane_is_visible,
     projected_plane_scale_factor, resolve_shaded_color, resolve_shaded_graphic,
-    resolve_shaded_texture, resolve_shaded_warble, resolve_shaded_weight,
+    resolve_shaded_texture, resolve_shaded_warble, resolve_shaded_weight, Camera,
+    CameraProjectedPoint, Cell, CellGroupIntakeBehavior, CellPoint, CellWeight, Composition,
+    DataLanes, FacingRotation, GlyphCellProfile, GlyphFontSet, IndexColorClampEffect, IndexedColor,
+    SideGraphic, SidedGraphic, SpriteAtlasSet, SpriteColorChannel, SpriteTileRaster, WorldPoint,
+    GLYPH_TILE_HEIGHT, GLYPH_TILE_WIDTH,
 };
 use thaum_renderer_window_surface::GlyphAtlasSceneData;
 pub use thaum_renderer_window_surface::{
+    run_window_surface_with_dynamic_frame_provider, run_window_surface_with_frame_provider,
     SharedWindowSurfaceScene, SurfacePresentationTransform, SurfaceQuad, SurfaceSize,
     WindowSurfaceConfig, WindowSurfaceFrameContext, WindowSurfaceFrameOutput, WindowSurfaceInput,
-    WindowSurfaceScene, run_window_surface_with_dynamic_frame_provider,
-    run_window_surface_with_frame_provider,
+    WindowSurfaceScene,
 };
+
+/// The render loop's last entered phase, as a readable name — the host
+/// watchdog's breadcrumb for naming the exact stage a UI hang stuck in
+/// (frame provider, scene upload, texture acquire, record, submit,
+/// present) instead of just "the UI stopped".
+pub fn render_phase_name() -> &'static str {
+    thaum_renderer_window_surface::render_phase_name(
+        thaum_renderer_window_surface::render_phase(),
+    )
+}
 
 mod effect_quads;
 mod scene_cache;
 
 use scene_cache::BootSceneCache;
 
-use effect_quads::{
-    GlyphAtlasPlacement, cell_clip_size_for_surface_with_dimensions, glyph_cell_to_surface_quad,
-    sprite_cell_to_surface_quad,
-};
 #[cfg(test)]
 use effect_quads::cell_clip_size_for_surface;
-
+use effect_quads::{
+    cell_clip_size_for_surface_with_dimensions, glyph_cell_to_surface_quad,
+    sprite_cell_to_surface_quad, GlyphAtlasPlacement,
+};
 
 const CELL_HEIGHT_CLIP_SPACE: f32 = 0.2;
 const GLYPH_BINARY_ALPHA_THRESHOLD: u8 = 0x80;
@@ -311,11 +320,8 @@ pub fn build_window_surface_scene_for_surface_with_scene_cache(
 /// use this same value so hit-testing agrees with what was actually drawn.
 pub fn cell_clip_size_for_state(state: &BootState, surface_size: SurfaceSize) -> [f32; 2] {
     let profile = state.config.glyph_cell_profile;
-    let base = cell_clip_size_for_surface_with_dimensions(
-        surface_size,
-        profile.width(),
-        profile.height(),
-    );
+    let base =
+        cell_clip_size_for_surface_with_dimensions(surface_size, profile.width(), profile.height());
     [base[0] * state.camera.zoom, base[1] * state.camera.zoom]
 }
 
@@ -944,7 +950,12 @@ fn build_glyph_atlas(
             continue;
         }
         let max_weight_index = glyph_fonts
-            .map(|fonts| fonts.native_weight_count().saturating_sub(1).min(u8::MAX as usize) as u8)
+            .map(|fonts| {
+                fonts
+                    .native_weight_count()
+                    .saturating_sub(1)
+                    .min(u8::MAX as usize) as u8
+            })
             .unwrap_or(CellWeight::THREE.as_index() as u8);
         let shaded_weight = resolve_shaded_weight(
             projected_cell.cell.weight,
@@ -1128,12 +1139,12 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
     use thaum_renderer_domain::{
-        CELL_SHADER_LIGHT_MINUS_2, CELL_SHADER_LIGHT_PLUS_2, CELL_SHADER_TEXTURE_SHIMMER,
-        CELL_SHADER_VIVID_FLASH, CELL_SHADER_VIVID_FLASH_ALT, CELL_SHADER_WARBLE_DIAGONAL,
-        CELL_SHADER_WEIGHT_SIN, CameraRoll, CameraSwing, Cell, CellColor, CellFacing, CellGraphic,
-        CellGroup, CellGroupFacing, CellGroupIntakeBehavior, CellMaterialId, CellPoint, CellWeight,
-        DataLanes, FacingVariant, SideGraphic, SidedGraphic, SpriteGraphic,
-        VIVID_FLASH_BREATH_PERIOD, load_sided_declaration, project_world_to_view_plane,
+        load_sided_declaration, project_world_to_view_plane, CameraRoll, CameraSwing, Cell,
+        CellColor, CellFacing, CellGraphic, CellGroup, CellGroupFacing, CellGroupIntakeBehavior,
+        CellMaterialId, CellPoint, CellWeight, DataLanes, FacingVariant, SideGraphic, SidedGraphic,
+        SpriteGraphic, CELL_SHADER_LIGHT_MINUS_2, CELL_SHADER_LIGHT_PLUS_2,
+        CELL_SHADER_TEXTURE_SHIMMER, CELL_SHADER_VIVID_FLASH, CELL_SHADER_VIVID_FLASH_ALT,
+        CELL_SHADER_WARBLE_DIAGONAL, CELL_SHADER_WEIGHT_SIN, VIVID_FLASH_BREATH_PERIOD,
     };
 
     fn staged_asset_root() -> PathBuf {
@@ -1190,7 +1201,11 @@ mod tests {
         // JetBrains Mono is deliberately an external system/user font, never
         // bundled in the repository. Keep ordinary contributor test runs
         // portable while allowing this installed-font proof on its host.
-        if !Path::new("/home/j/.local/share/fonts/JetBrainsMono-2.304/fonts/ttf/JetBrainsMono-Regular.ttf").is_file() {
+        if !Path::new(
+            "/home/j/.local/share/fonts/JetBrainsMono-2.304/fonts/ttf/JetBrainsMono-Regular.ttf",
+        )
+        .is_file()
+        {
             return;
         }
         let state = BootState {
@@ -1198,10 +1213,30 @@ mod tests {
             composition: Composition::ordered(vec![CellGroup::from_cells(
                 WorldPoint::origin(),
                 [
-                    Cell { position: CellPoint { x: 0, y: 0, z: 0 }, graphic: CellGraphic::Glyph('J'), weight: CellWeight::ZERO, ..Cell::default() },
-                    Cell { position: CellPoint { x: 1, y: 0, z: 0 }, graphic: CellGraphic::Glyph('J'), weight: CellWeight::ONE, ..Cell::default() },
-                    Cell { position: CellPoint { x: 2, y: 0, z: 0 }, graphic: CellGraphic::Glyph('J'), weight: CellWeight::TWO, ..Cell::default() },
-                    Cell { position: CellPoint { x: 3, y: 0, z: 0 }, graphic: CellGraphic::Glyph('J'), weight: CellWeight::THREE, ..Cell::default() },
+                    Cell {
+                        position: CellPoint { x: 0, y: 0, z: 0 },
+                        graphic: CellGraphic::Glyph('J'),
+                        weight: CellWeight::ZERO,
+                        ..Cell::default()
+                    },
+                    Cell {
+                        position: CellPoint { x: 1, y: 0, z: 0 },
+                        graphic: CellGraphic::Glyph('J'),
+                        weight: CellWeight::ONE,
+                        ..Cell::default()
+                    },
+                    Cell {
+                        position: CellPoint { x: 2, y: 0, z: 0 },
+                        graphic: CellGraphic::Glyph('J'),
+                        weight: CellWeight::TWO,
+                        ..Cell::default()
+                    },
+                    Cell {
+                        position: CellPoint { x: 3, y: 0, z: 0 },
+                        graphic: CellGraphic::Glyph('J'),
+                        weight: CellWeight::THREE,
+                        ..Cell::default()
+                    },
                 ],
             )]),
             data_lanes: DataLanes::default(),
@@ -1763,16 +1798,12 @@ mod tests {
         assert_eq!(overlapping[0].cell.graphic, CellGraphic::Glyph('S'));
         assert_eq!(overlapping[1].cell.graphic, CellGraphic::Glyph('M'));
         assert_eq!(separated.len(), 2);
-        assert!(
-            separated
-                .iter()
-                .any(|cell| cell.cell.graphic == CellGraphic::Glyph('M'))
-        );
-        assert!(
-            separated
-                .iter()
-                .any(|cell| cell.cell.graphic == CellGraphic::Glyph('S'))
-        );
+        assert!(separated
+            .iter()
+            .any(|cell| cell.cell.graphic == CellGraphic::Glyph('M')));
+        assert!(separated
+            .iter()
+            .any(|cell| cell.cell.graphic == CellGraphic::Glyph('S')));
     }
 
     #[test]
@@ -2101,11 +2132,9 @@ mod tests {
         // The backdrop quad is the scene's first quad, ahead of the far
         // plane's: green backdrop first, the red far-plane cell after it.
         assert!(scene.quads[0].color[1] > 0.9 && scene.quads[0].color[0] < 0.1);
-        assert!(
-            scene.quads[1..]
-                .iter()
-                .any(|quad| quad.color[0] > 0.9 && quad.color[1] < 0.1)
-        );
+        assert!(scene.quads[1..]
+            .iter()
+            .any(|quad| quad.color[0] > 0.9 && quad.color[1] < 0.1));
     }
 
     #[test]
@@ -2240,18 +2269,14 @@ mod tests {
         let cell_clip_size = cell_clip_size_for_surface(SurfaceSize::from(&state.config.window));
         // Whole-cell quads: one per glyph cell, centered on the projected cell.
         assert!(scene.quads.iter().all(|quad| quad.size == cell_clip_size));
-        assert!(
-            scene
-                .quads
-                .iter()
-                .all(|quad| quad.center[0] >= 0.12656249 && quad.center[0] <= 0.21093749)
-        );
-        assert!(
-            scene
-                .quads
-                .iter()
-                .all(|quad| quad.center[1] >= 0.1 && quad.center[1] <= 0.3)
-        );
+        assert!(scene
+            .quads
+            .iter()
+            .all(|quad| quad.center[0] >= 0.12656249 && quad.center[0] <= 0.21093749));
+        assert!(scene
+            .quads
+            .iter()
+            .all(|quad| quad.center[1] >= 0.1 && quad.center[1] <= 0.3));
     }
 
     #[test]
@@ -2284,12 +2309,10 @@ mod tests {
 
         let scene = build_window_surface_scene(&state).unwrap();
         assert!(!scene.quads.is_empty());
-        assert!(
-            scene
-                .quads
-                .iter()
-                .all(|quad| quad.color[0] == 0.2 && quad.color[1] == 0.4 && quad.color[2] == 0.8)
-        );
+        assert!(scene
+            .quads
+            .iter()
+            .all(|quad| quad.color[0] == 0.2 && quad.color[1] == 0.4 && quad.color[2] == 0.8));
         assert!(scene.quads.iter().all(|quad| quad.color[3] == 1.0));
     }
 
@@ -2400,19 +2423,17 @@ mod tests {
         let faced = BootState {
             camera: Camera::default(),
             composition: Composition {
-                groups: vec![
-                    CellGroup::from_cells(
-                        WorldPoint::origin(),
-                        [Cell {
-                            position: CellPoint { x: 0, y: 0, z: 1 },
-                            graphic: CellGraphic::Glyph('A'),
-                            color: CellColor::Flat([1.0, 1.0, 1.0, 1.0]),
-                            weight: CellWeight::TWO,
-                            ..Cell::default()
-                        }],
-                    )
-                    .with_facing(CellGroupFacing::PosX),
-                ],
+                groups: vec![CellGroup::from_cells(
+                    WorldPoint::origin(),
+                    [Cell {
+                        position: CellPoint { x: 0, y: 0, z: 1 },
+                        graphic: CellGraphic::Glyph('A'),
+                        color: CellColor::Flat([1.0, 1.0, 1.0, 1.0]),
+                        weight: CellWeight::TWO,
+                        ..Cell::default()
+                    }],
+                )
+                .with_facing(CellGroupFacing::PosX)],
                 pass_order: Vec::new(),
                 revision: 0,
                 flat_2d_screen_locked: false,
@@ -2430,13 +2451,11 @@ mod tests {
         let faced_scene = build_window_surface_scene(&faced).unwrap();
 
         assert_eq!(baseline_scene.quads.len(), faced_scene.quads.len());
-        assert!(
-            baseline_scene
-                .quads
-                .iter()
-                .zip(faced_scene.quads.iter())
-                .all(|(baseline, faced)| faced.center[0] > baseline.center[0])
-        );
+        assert!(baseline_scene
+            .quads
+            .iter()
+            .zip(faced_scene.quads.iter())
+            .all(|(baseline, faced)| faced.center[0] > baseline.center[0]));
     }
 
     #[test]
@@ -2646,19 +2665,15 @@ mod tests {
         let textured_scene = build_window_surface_scene(&textured_state).unwrap();
 
         assert!(textured_scene.quads.len() >= baseline_scene.quads.len());
-        assert!(
-            textured_scene
-                .quads
-                .iter()
-                .filter(|quad| quad.color[3] > 0.0)
-                .all(|quad| quad.color[0] == 0.0 && quad.color[1] == 0.0 && quad.color[2] == 1.0)
-        );
-        assert!(
-            textured_scene
-                .quads
-                .iter()
-                .all(|quad| quad.post_effect_bus.texture_code != 0)
-        );
+        assert!(textured_scene
+            .quads
+            .iter()
+            .filter(|quad| quad.color[3] > 0.0)
+            .all(|quad| quad.color[0] == 0.0 && quad.color[1] == 0.0 && quad.color[2] == 1.0));
+        assert!(textured_scene
+            .quads
+            .iter()
+            .all(|quad| quad.post_effect_bus.texture_code != 0));
     }
 
     #[test]
@@ -2837,18 +2852,14 @@ mod tests {
         // warble code carried per cell, debug recolor still applied per quad.
         assert_eq!(warbled_scene.quads.len(), baseline_scene.quads.len());
         assert_eq!(warbled_scene.quads.len(), 1);
-        assert!(
-            warbled_scene
-                .quads
-                .iter()
-                .all(|quad| quad.color[0] == 1.0 && quad.color[1] == 0.0 && quad.color[2] == 0.0)
-        );
-        assert!(
-            warbled_scene
-                .quads
-                .iter()
-                .all(|quad| quad.post_effect_bus.warble_code != 0)
-        );
+        assert!(warbled_scene
+            .quads
+            .iter()
+            .all(|quad| quad.color[0] == 1.0 && quad.color[1] == 0.0 && quad.color[2] == 0.0));
+        assert!(warbled_scene
+            .quads
+            .iter()
+            .all(|quad| quad.post_effect_bus.warble_code != 0));
     }
 
     #[test]
@@ -2888,12 +2899,10 @@ mod tests {
         assert!(!scene.quads.is_empty());
         assert!(scene.indexed_color_enabled);
         assert_eq!(scene.indexed_color_palette, palette);
-        assert!(
-            scene
-                .quads
-                .iter()
-                .any(|quad| quad.post_effect_bus.texture_code != 0)
-        );
+        assert!(scene
+            .quads
+            .iter()
+            .any(|quad| quad.post_effect_bus.texture_code != 0));
     }
 
     #[test]

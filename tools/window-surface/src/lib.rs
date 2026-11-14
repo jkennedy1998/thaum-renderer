@@ -10,8 +10,8 @@ use std::{
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use thaum_renderer_domain::{
-    POST_EFFECTS_SHADER, texture_post_effect_seed_step, texture_post_effect_texel_uv_size,
-    warble_post_effect_breath_phase,
+    texture_post_effect_seed_step, texture_post_effect_texel_uv_size,
+    warble_post_effect_breath_phase, POST_EFFECTS_SHADER,
 };
 use wgpu::{
     CompositeAlphaMode, CurrentSurfaceTexture, PresentMode, SurfaceColorSpace, TextureFormat,
@@ -24,6 +24,45 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
     window::{Window, WindowAttributes},
 };
+
+/// The render loop's current phase, exposed for hang forensics: a host
+/// watchdog reads this and names the exact stage the UI thread last
+/// entered — provider, scene upload, texture acquire, record, submit,
+/// present — instead of just "the UI stopped". Phase numbers are stable.
+pub static RENDER_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Reads the render loop's last entered phase (see `RENDER_PHASE`).
+pub fn render_phase() -> u8 {
+    RENDER_PHASE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The stable phase ids stored in `RENDER_PHASE`.
+pub mod render_phase {
+    pub const IDLE: u8 = 0;
+    pub const FRAME_PROVIDER: u8 = 1;
+    pub const SCENE_UPLOAD: u8 = 2;
+    pub const TEXTURE_ACQUIRE: u8 = 3;
+    pub const RECORD: u8 = 4;
+    pub const SUBMIT: u8 = 5;
+    pub const PRESENT: u8 = 6;
+}
+
+fn set_render_phase(phase: u8) {
+    RENDER_PHASE.store(phase, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn render_phase_name(phase: u8) -> &'static str {
+    match phase {
+        render_phase::IDLE => "idle",
+        render_phase::FRAME_PROVIDER => "frame-provider",
+        render_phase::SCENE_UPLOAD => "scene-upload",
+        render_phase::TEXTURE_ACQUIRE => "texture-acquire",
+        render_phase::RECORD => "record",
+        render_phase::SUBMIT => "submit",
+        render_phase::PRESENT => "present",
+        _ => "unknown",
+    }
+}
 
 /// Render-only transform for the rotating world intake. The matrix is a
 /// column-basis 3×3 transform over clip-space x/y/z; screen-space UI quads
@@ -332,7 +371,7 @@ pub fn run_window_surface_with_dynamic_frame_provider(
 pub fn run_window_surface_with_frame_provider(
     config: WindowSurfaceConfig,
     mut scene_provider: impl FnMut(WindowSurfaceFrameContext) -> Result<SharedWindowSurfaceScene>
-    + 'static,
+        + 'static,
 ) -> Result<()> {
     let internal_render_scale = config.internal_render_scale;
     run_window_surface_with_dynamic_frame_provider(config, move |frame| {
@@ -670,7 +709,9 @@ impl ApplicationHandler for WindowSurfaceApp {
             sample.scene_build_ms = scene_build_ms;
 
             let scene_upload_started_at = Instant::now();
+            set_render_phase(render_phase::SCENE_UPLOAD);
             gpu_surface.update_scene(&scene);
+            set_render_phase(render_phase::IDLE);
             sample.scene_upload_ms = scene_upload_started_at.elapsed().as_secs_f64() * 1000.0;
             self.pending_frame_sample = Some(sample);
         }
@@ -859,6 +900,7 @@ impl GpuSurface {
             return RenderOutcome::Skip;
         }
 
+        set_render_phase(render_phase::TEXTURE_ACQUIRE);
         let surface_texture = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(surface_texture)
             | CurrentSurfaceTexture::Suboptimal(surface_texture) => surface_texture,
@@ -872,6 +914,7 @@ impl GpuSurface {
         let view = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        set_render_phase(render_phase::RECORD);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -905,7 +948,10 @@ impl GpuSurface {
         }
 
         self.queue.submit([encoder.finish()]);
+        set_render_phase(render_phase::SUBMIT);
+        set_render_phase(render_phase::PRESENT);
         self.queue.present(surface_texture);
+        set_render_phase(render_phase::IDLE);
 
         RenderOutcome::Ok
     }
