@@ -294,7 +294,12 @@ impl ModuleRegistry {
             .rposition(|module| !module.is_hidden() && module.rect().contains(x, y))?;
         self.order[index].on_pointer_event(event);
         if self.order[index].wants_pointer_capture() {
-            self.captured = Some(self.order[index].id().to_string());
+            let id = self.order[index].id().to_string();
+            // A captured module is being dragged: raise it so its face and
+            // port nodes draw over every module it is dragged across, not
+            // behind them.
+            self.bring_to_front(&id);
+            self.captured = Some(id);
         }
         Some(self.order[index].id())
     }
