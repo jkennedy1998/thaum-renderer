@@ -291,6 +291,41 @@ pub struct WindowSurfaceFrameContext {
     /// presentation loop's 60Hz cadence. Camera smoothing consumes this;
     /// simulation timing remains consumer-owned.
     pub delta_seconds: f32,
+    /// The host's per-frame pacing request. The loop presents at its full
+    /// rate while the host leaves this unset; when the host knows the
+    /// scene is idle (no input, nothing interactive animating) it can ask
+    /// for a slower cadence — 30Hz or 15Hz — and the loop schedules its
+    /// next wake accordingly, halving (or quartering) the present, scene
+    /// upload, and rebuild cost a sitting-idle window spends. Input or
+    /// anything animated simply requests the full rate again.
+    pub pacing: WindowSurfacePacing,
+}
+
+/// The host-writable pacing slot inside the frame context. The cell is
+/// shared (`Rc`) so the loop can read the request the host wrote through
+/// its own clone after the context is consumed.
+#[derive(Default, Clone)]
+pub struct WindowSurfacePacing {
+    /// `Some(interval)` schedules the next wake at this cadence; `None`
+    /// keeps the loop's default full-rate pacing.
+    pub frame_interval: std::rc::Rc<std::cell::Cell<Option<std::time::Duration>>>,
+}
+
+impl PartialEq for WindowSurfacePacing {
+    fn eq(&self, other: &Self) -> bool {
+        self.frame_interval.get() == other.frame_interval.get()
+    }
+}
+
+impl std::fmt::Debug for WindowSurfacePacing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowSurfacePacing")
+            .field(
+                "frame_interval",
+                &self.frame_interval.get().map(|d| d.as_secs_f32()),
+            )
+            .finish()
+    }
 }
 
 fn clip_position_from_physical_cursor(
@@ -499,6 +534,7 @@ impl ApplicationHandler for WindowSurfaceApp {
                 surface_size: self.surface_size,
                 input: WindowSurfaceInput::default(),
                 delta_seconds: 0.0,
+                pacing: WindowSurfacePacing::default(),
             })
             .expect("failed to build initial renderer scene");
             self.config.internal_render_scale = output.internal_render_scale;
@@ -675,6 +711,7 @@ impl ApplicationHandler for WindowSurfaceApp {
             // a host freeze inside it must read as `frame-provider` in the
             // watchdog line, never as the ambiguous `idle`.
             set_render_phase(render_phase::FRAME_PROVIDER);
+            let frame_pacing = WindowSurfacePacing::default();
             let output = match (self.frame_provider)(WindowSurfaceFrameContext {
                 surface_size: self.surface_size,
                 input: WindowSurfaceInput {
@@ -690,12 +727,18 @@ impl ApplicationHandler for WindowSurfaceApp {
                     wheel_delta_y: self.wheel_delta_y,
                 },
                 delta_seconds,
+                pacing: frame_pacing.clone(),
             }) {
                 Ok(output) => output,
                 Err(error) => {
                     panic!("failed to build renderer scene: {error:#}");
                 }
             };
+            // The host's pacing request (if any) overrides this frame's
+            // provisional full-rate wake; unset keeps the default.
+            if let Some(interval) = frame_pacing.frame_interval.take() {
+                self.next_frame_at = now + interval;
+            }
             self.config.internal_render_scale = output.internal_render_scale;
             set_render_phase(render_phase::IDLE);
             gpu_surface.set_internal_render_scale(output.internal_render_scale);
