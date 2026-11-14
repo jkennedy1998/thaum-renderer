@@ -106,6 +106,13 @@ pub trait Module {
         false
     }
 
+    /// Offer a transport-style toggle (e.g. the space bar) to the module.
+    /// Only modules that own a play/stop behavior consume it; everything
+    /// else ignores the key. `false` by default.
+    fn on_transport_toggle(&mut self) -> bool {
+        false
+    }
+
     /// Offer one captured key label to the module (input-capture flows such
     /// as the controls panel's rebind wait). Returns `true` when the module
     /// consumed the key. `false` by default.
@@ -362,6 +369,20 @@ impl ModuleRegistry {
     /// interaction such as move/resize.
     /// Offer one captured key label to registered modules in registration
     /// order. Returns the consuming module's id, if any.
+    /// Offers the transport toggle to every visible module in draw order,
+    /// topmost first — the first consumer wins. Returns its id.
+    pub fn dispatch_transport_toggle(&mut self) -> Option<&str> {
+        for index in (0..self.order.len()).rev() {
+            if self.order[index].is_hidden() {
+                continue;
+            }
+            if self.order[index].on_transport_toggle() {
+                return Some(self.order[index].id());
+            }
+        }
+        None
+    }
+
     pub fn dispatch_key_capture(&mut self, label: &str) -> Option<&str> {
         for module in self.order.iter_mut() {
             if module.on_key_capture(label) {
@@ -499,6 +520,8 @@ mod tests {
         rect: ModuleRect,
         last_event: Option<ModulePointerEvent>,
         last_wheel: Option<(i32, i32, f32, f32)>,
+        toggles_transport: bool,
+        toggled: bool,
         capturing: bool,
         closed: bool,
         hidden: bool,
@@ -511,6 +534,8 @@ mod tests {
                 rect,
                 last_event: None,
                 last_wheel: None,
+                toggles_transport: false,
+                toggled: false,
                 capturing: false,
                 closed: false,
                 hidden: false,
@@ -550,6 +575,13 @@ mod tests {
 
         fn wants_pointer_capture(&self) -> bool {
             self.capturing
+        }
+
+        fn on_transport_toggle(&mut self) -> bool {
+            if self.toggles_transport {
+                self.toggled = true;
+            }
+            self.toggles_transport
         }
 
         fn is_closed(&self) -> bool {
@@ -726,5 +758,22 @@ mod tests {
         let hovered = registry.update_hover_at(Some((11, 11)));
 
         assert_eq!(hovered, Some("b"));
+    }
+
+    #[test]
+    fn the_transport_toggle_reaches_the_topmost_consumer_only() {
+        let mut registry = ModuleRegistry::new();
+        let mut bottom = RecordingModule::new("bottom", rect(0, 0, 20, 20));
+        bottom.toggles_transport = true;
+        let mut top = RecordingModule::new("top", rect(0, 0, 20, 20));
+        top.toggles_transport = true;
+        registry.register(Box::new(bottom));
+        registry.register(Box::new(top));
+        // Topmost first: the top module consumes, the bottom never sees it.
+        assert_eq!(registry.dispatch_transport_toggle(), Some("top"));
+        // A module that does not own a transport lets the key through.
+        let mut registry = ModuleRegistry::new();
+        registry.register(Box::new(RecordingModule::new("only", rect(0, 0, 10, 10))));
+        assert_eq!(registry.dispatch_transport_toggle(), None);
     }
 }
