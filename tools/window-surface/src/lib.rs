@@ -670,6 +670,11 @@ impl ApplicationHandler for WindowSurfaceApp {
 
         if let Some(gpu_surface) = &mut self.gpu_surface {
             let scene_build_started_at = Instant::now();
+            // The frame provider (the host's whole frame closure — input
+            // routing, module dispatch, scene assembly) is a marked phase:
+            // a host freeze inside it must read as `frame-provider` in the
+            // watchdog line, never as the ambiguous `idle`.
+            set_render_phase(render_phase::FRAME_PROVIDER);
             let output = match (self.frame_provider)(WindowSurfaceFrameContext {
                 surface_size: self.surface_size,
                 input: WindowSurfaceInput {
@@ -692,6 +697,7 @@ impl ApplicationHandler for WindowSurfaceApp {
                 }
             };
             self.config.internal_render_scale = output.internal_render_scale;
+            set_render_phase(render_phase::IDLE);
             gpu_surface.set_internal_render_scale(output.internal_render_scale);
             gpu_surface.set_presentation_transform(output.presentation_transform);
             let scene = output.scene;
