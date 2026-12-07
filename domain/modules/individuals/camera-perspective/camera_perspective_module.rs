@@ -4,9 +4,10 @@ use std::rc::Rc;
 use crate::PerspectiveProfile;
 use crate::{
     title_hotspot, Cell, CellGraphic, CellGroup, CellGroupIntakeBehavior, CellPoint, CellWeight,
-    GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState, Hotspot, Module, ModulePointerButton,
-    ModulePointerEvent, ModuleRect, PanelChrome, ParallaxProfile, PersistedModuleUiState,
-    PropertyRows, ScrollState, Scrollbar, ScrollbarSpan, UiColorRole, UiPalette, WorldPoint,
+    GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState, Hotspot, LayerVisualizerMode,
+    LayerVisualizerProfile, Module, ModulePointerButton, ModulePointerEvent, ModuleRect,
+    PanelChrome, ParallaxProfile, PersistedModuleUiState, PropertyRows, ScrollState, Scrollbar,
+    ScrollbarSpan, UiColorRole, UiPalette, WorldPoint,
 };
 
 /// One editable perspective knob: a label, wheel fine-step, clamped range,
@@ -75,6 +76,11 @@ const ZOOM_ROW: usize = 7;
 /// It controls the percentage of the output surface used for offscreen
 /// rendering before the renderer upscales it.
 const QUALITY_ROW: usize = 8;
+/// Visualizer row: the layer-visualizer off/delta/on cycle (J 2026-12-06).
+/// Tints non-focus-plane cells toward the background color so a user always
+/// has a clean read on which depth plane is focused — distinct from
+/// parallax, which only ever moves the view, never tints color.
+const VISUALIZER_ROW: usize = 9;
 const ZOOM_PRESETS: &[f32] = &[0.05, 0.15, 0.3, 0.6, 1.0, 2.0, 4.0];
 const LAYERS_PRESETS: &[i32] = &[
     0,
@@ -91,7 +97,7 @@ const LAYERS_PRESETS: &[i32] = &[
     256,
     MAX_VISIBLE_PLANE_RADIUS,
 ];
-const ROW_COUNT: usize = 9;
+const ROW_COUNT: usize = 10;
 
 /// User-selected offscreen render scale. Hosts apply this to their window
 /// surface; it is deliberately independent from camera zoom and projection.
@@ -349,6 +355,10 @@ fn row_tooltip(index: usize) -> (&'static str, &'static str) {
             "quality",
             "offscreen render scale before upscale; wheel fine-tunes, click cycles presets",
         ),
+        VISUALIZER_ROW => (
+            "visualizer",
+            "tints other layers toward the background so you always see which one is focused; off/delta/on, wheel or click cycles",
+        ),
         _ => (
             "floor",
             "caps near-layer scaling so close layers stay readable; wheel fine-tunes, click cycles presets",
@@ -368,6 +378,7 @@ pub struct CameraPerspectiveModule {
     rect: ModuleRect,
     profile: Rc<RefCell<PerspectiveProfile>>,
     parallax: Rc<RefCell<ParallaxProfile>>,
+    layer_visualizer: Rc<RefCell<LayerVisualizerProfile>>,
     depth: Rc<CameraDepthLink>,
     layers: Rc<CameraLayersLink>,
     zoom: Rc<CameraZoomLink>,
@@ -395,6 +406,7 @@ impl CameraPerspectiveModule {
         rect: ModuleRect,
         profile: Rc<RefCell<PerspectiveProfile>>,
         parallax: Rc<RefCell<ParallaxProfile>>,
+        layer_visualizer: Rc<RefCell<LayerVisualizerProfile>>,
         depth: Rc<CameraDepthLink>,
         layers: Rc<CameraLayersLink>,
         zoom: Rc<CameraZoomLink>,
@@ -404,6 +416,7 @@ impl CameraPerspectiveModule {
             rect,
             profile,
             parallax,
+            layer_visualizer,
             depth,
             layers,
             zoom,
@@ -432,6 +445,13 @@ impl CameraPerspectiveModule {
     /// camera (the host still feeds the pointer offset every frame).
     pub fn parallax_profile(&self) -> Rc<RefCell<ParallaxProfile>> {
         self.parallax.clone()
+    }
+
+    /// The layer-visualizer profile this module edits (`mode` only — the
+    /// host owns feeding `delta_strength`/`background` every frame), for
+    /// hosts to bind into their camera.
+    pub fn layer_visualizer_profile(&self) -> Rc<RefCell<LayerVisualizerProfile>> {
+        self.layer_visualizer.clone()
     }
 
     /// The depth link this module scrolls, for hosts to drain into their
@@ -563,12 +583,14 @@ impl CameraPerspectiveModule {
         // the row is not the row — that band stays list-scroll and bar
         // space, so the scrollbar column and the right padding never
         // fine-tune a knob or raise its tooltip.
-        let (profile, parallax, quality) = (
+        let (profile, parallax, layer_visualizer, quality) = (
             self.profile.borrow(),
             self.parallax.borrow(),
+            self.layer_visualizer.borrow(),
             self.quality.borrow(),
         );
-        let (row_x0, row_x1) = self.row_content_span(&profile, &parallax, &quality, index);
+        let (row_x0, row_x1) =
+            self.row_content_span(&profile, &parallax, &layer_visualizer, &quality, index);
         let local_x = x - self.rect.x0;
         (local_x >= row_x0 && local_x <= row_x1).then_some(index)
     }
@@ -580,10 +602,25 @@ impl CameraPerspectiveModule {
         &self,
         profile: &PerspectiveProfile,
         parallax: &ParallaxProfile,
+        layer_visualizer: &LayerVisualizerProfile,
         quality: &RenderQualityProfile,
         index: usize,
     ) -> (String, String, bool) {
-        if index == PARALLAX_TOGGLE_ROW {
+        if index == VISUALIZER_ROW {
+            (
+                // 9 chars, same length budget as every other row label
+                // (`value_x` starts at `content_x + 9`); "visualizer" itself
+                // is 10 and would clip into the value column.
+                "visualize".to_string(),
+                match layer_visualizer.mode {
+                    LayerVisualizerMode::Off => "off",
+                    LayerVisualizerMode::Delta => "delta",
+                    LayerVisualizerMode::On => "on",
+                }
+                .to_string(),
+                layer_visualizer.mode != LayerVisualizerMode::Off,
+            )
+        } else if index == PARALLAX_TOGGLE_ROW {
             (
                 "parallax".to_string(),
                 if parallax.enabled { "on" } else { "off" }.to_string(),
@@ -636,23 +673,56 @@ impl CameraPerspectiveModule {
         &self,
         profile: &PerspectiveProfile,
         parallax: &ParallaxProfile,
+        layer_visualizer: &LayerVisualizerProfile,
         quality: &RenderQualityProfile,
         index: usize,
     ) -> (i32, i32) {
         let (content_x, _) = PanelChrome::content_origin();
         let value_x = content_x + 9;
-        let (_, value, _) = self.row_label_value(profile, parallax, quality, index);
+        let (_, value, _) =
+            self.row_label_value(profile, parallax, layer_visualizer, quality, index);
         let x1 = value_x + value.chars().count() as i32 - 1;
         (content_x, x1.max(content_x))
+    }
+
+    /// The layer-visualizer row cycles forward through off -> delta -> on
+    /// and wraps, same "click/wheel-up cycles, wheel-down reverses" shape as
+    /// the other preset-style rows below.
+    fn cycle_layer_visualizer_mode(
+        current: LayerVisualizerMode,
+        forward: bool,
+    ) -> LayerVisualizerMode {
+        use LayerVisualizerMode::{Delta, Off, On};
+        match (current, forward) {
+            (Off, true) => Delta,
+            (Delta, true) => On,
+            (On, true) => Off,
+            (Off, false) => On,
+            (Delta, false) => Off,
+            (On, false) => Delta,
+        }
     }
 
     fn apply_wheel(
         &self,
         profile: &mut PerspectiveProfile,
         parallax: &mut ParallaxProfile,
+        layer_visualizer: &mut LayerVisualizerProfile,
         index: usize,
         delta_y: f32,
     ) {
+        if index == VISUALIZER_ROW {
+            // Wheel up cycles forward (off -> delta -> on), wheel down
+            // reverses; a zero delta is a no-op, matching every other row.
+            if delta_y > 0.0 {
+                layer_visualizer.mode =
+                    Self::cycle_layer_visualizer_mode(layer_visualizer.mode, true);
+            } else if delta_y < 0.0 {
+                layer_visualizer.mode =
+                    Self::cycle_layer_visualizer_mode(layer_visualizer.mode, false);
+            }
+            return;
+        }
         if index == PARALLAX_TOGGLE_ROW {
             // Wheel over the toggle flips it, matching the click behavior.
             parallax.enabled = !parallax.enabled;
@@ -740,8 +810,14 @@ impl CameraPerspectiveModule {
         &self,
         profile: &mut PerspectiveProfile,
         parallax: &mut ParallaxProfile,
+        layer_visualizer: &mut LayerVisualizerProfile,
         index: usize,
     ) {
+        if index == VISUALIZER_ROW {
+            // Click cycles forward, same direction as wheel-up.
+            layer_visualizer.mode = Self::cycle_layer_visualizer_mode(layer_visualizer.mode, true);
+            return;
+        }
         if index == PARALLAX_TOGGLE_ROW {
             parallax.enabled = !parallax.enabled;
             Self::ensure_usable_strength(parallax);
@@ -855,9 +931,10 @@ impl Module for CameraPerspectiveModule {
         let (_, content_y) = PanelChrome::content_origin();
         let (_, content_height) = PanelChrome::content_size(self.rect);
         let top_row_y = content_y + (content_height - 1).max(0);
-        let (profile, parallax, quality) = (
+        let (profile, parallax, layer_visualizer, quality) = (
             self.profile.borrow(),
             self.parallax.borrow(),
+            self.layer_visualizer.borrow(),
             self.quality.borrow(),
         );
         for slot in 0..self.available_scroll_rows() {
@@ -869,7 +946,8 @@ impl Module for CameraPerspectiveModule {
             // One tooltip per visible row, bounded to the row's rendered
             // content (J): hovering the panel's right padding must not
             // raise the row's tooltip.
-            let (row_x0, row_x1) = self.row_content_span(&profile, &parallax, &quality, index);
+            let (row_x0, row_x1) =
+                self.row_content_span(&profile, &parallax, &layer_visualizer, &quality, index);
             custom.push(Hotspot::new(
                 ModuleRect {
                     x0: self.rect.x0 + row_x0,
@@ -911,6 +989,7 @@ impl Module for CameraPerspectiveModule {
         let value_x = content_x + 9;
         let profile = self.profile.borrow();
         let parallax = self.parallax.borrow();
+        let layer_visualizer = self.layer_visualizer.borrow();
         let quality = self.quality.borrow();
 
         // The row list crops to the visible band above the pinned hint row
@@ -924,7 +1003,7 @@ impl Module for CameraPerspectiveModule {
             }
             let y = top_row_y - slot as i32;
             let (label, value, engaged) =
-                self.row_label_value(&profile, &parallax, &quality, index);
+                self.row_label_value(&profile, &parallax, &layer_visualizer, &quality, index);
             // Standard responsive role ladder (matching the controls panel):
             // labels Medium, values Bright at rest and Vivid when the row is
             // engaged (parallax on) or under the pointer.
@@ -1061,7 +1140,13 @@ impl Module for CameraPerspectiveModule {
                     if let Some(index) = self.row_at(x, y) {
                         let mut profile = self.profile.borrow_mut();
                         let mut parallax = self.parallax.borrow_mut();
-                        self.cycle_preset(&mut profile, &mut parallax, index);
+                        let mut layer_visualizer = self.layer_visualizer.borrow_mut();
+                        self.cycle_preset(
+                            &mut profile,
+                            &mut parallax,
+                            &mut layer_visualizer,
+                            index,
+                        );
                     }
                 }
             }
@@ -1140,7 +1225,14 @@ impl Module for CameraPerspectiveModule {
         if let Some(index) = self.row_at(x, y) {
             let mut profile = self.profile.borrow_mut();
             let mut parallax = self.parallax.borrow_mut();
-            self.apply_wheel(&mut profile, &mut parallax, index, delta_y);
+            let mut layer_visualizer = self.layer_visualizer.borrow_mut();
+            self.apply_wheel(
+                &mut profile,
+                &mut parallax,
+                &mut layer_visualizer,
+                index,
+                delta_y,
+            );
             return true;
         }
         // Off the rows but over the panel's content band: scroll the row
@@ -1172,9 +1264,10 @@ mod tests {
             x0: 10,
             y0: 10,
             x1: 33,
-            // 13 tall: content 10 = 9 rows (scale/position/floor/parallax/
-            // str/depth/layers/zoom/quality) plus the reserved bottom hint row.
-            y1: 23,
+            // 14 tall: content 11 = 10 rows (scale/position/floor/parallax/
+            // str/depth/layers/zoom/quality/visualizer) plus the reserved
+            // bottom hint row.
+            y1: 24,
         }
     }
 
@@ -1182,6 +1275,7 @@ mod tests {
         CameraPerspectiveModule,
         Rc<RefCell<PerspectiveProfile>>,
         Rc<RefCell<ParallaxProfile>>,
+        Rc<RefCell<LayerVisualizerProfile>>,
         Rc<CameraDepthLink>,
         Rc<CameraLayersLink>,
         Rc<CameraZoomLink>,
@@ -1194,6 +1288,7 @@ mod tests {
     fn make_module() -> ModuleFixture {
         let profile = Rc::new(RefCell::new(PerspectiveProfile::default()));
         let parallax = Rc::new(RefCell::new(ParallaxProfile::default()));
+        let layer_visualizer = Rc::new(RefCell::new(LayerVisualizerProfile::default()));
         let depth = CameraDepthLink::new();
         let layers = CameraLayersLink::new();
         let zoom = CameraZoomLink::new();
@@ -1202,11 +1297,20 @@ mod tests {
             rect(),
             profile.clone(),
             parallax.clone(),
+            layer_visualizer.clone(),
             depth.clone(),
             layers.clone(),
             zoom.clone(),
         );
-        (module, profile, parallax, depth, layers, zoom)
+        (
+            module,
+            profile,
+            parallax,
+            layer_visualizer,
+            depth,
+            layers,
+            zoom,
+        )
     }
 
     fn scale_row_y() -> i32 {
@@ -1219,6 +1323,10 @@ mod tests {
         scale_row_y() - QUALITY_ROW as i32
     }
 
+    fn visualizer_row_y() -> i32 {
+        scale_row_y() - VISUALIZER_ROW as i32
+    }
+
     fn gizmo_row_y() -> i32 {
         // Gizmo glyphs sit on the chrome's top border row: local y = height-1.
         rect().y0 + (rect().y1 - rect().y0) - 1
@@ -1226,7 +1334,7 @@ mod tests {
 
     #[test]
     fn clicking_the_close_gizmo_hides_the_panel_and_recall_revives_it() {
-        let (mut module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         assert!(!module.is_hidden());
 
         module.on_pointer_event(ModulePointerEvent::Click {
@@ -1242,7 +1350,7 @@ mod tests {
 
     #[test]
     fn move_gizmo_drag_relocates_the_panel_through_pointer_capture() {
-        let (mut module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let before = module.rect();
 
         module.on_pointer_event(ModulePointerEvent::Click {
@@ -1275,7 +1383,7 @@ mod tests {
 
     #[test]
     fn panel_ui_state_persists_rect_seamless_and_hidden() {
-        let (mut module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         module.on_pointer_event(ModulePointerEvent::Click {
             x: rect().x0 + 7,
             y: gizmo_row_y(),
@@ -1284,7 +1392,8 @@ mod tests {
         assert!(module.gizmo_state.is_seamless());
 
         let saved = module.persisted_ui_state().expect("ui state snapshot");
-        let (mut revived, _profile, _parallax, _depth, _layers, _zoom) = make_module();
+        let (mut revived, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) =
+            make_module();
         revived.apply_persisted_ui_state(&saved);
         assert_eq!(revived.rect(), module.rect());
         assert!(revived.gizmo_state.is_seamless());
@@ -1295,7 +1404,7 @@ mod tests {
         // Regression: a group origin of (0,0) drew the panel at the screen's
         // bottom-left corner while hit-testing stayed at `self.rect`, so the
         // visible panel was dead to input.
-        let (module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let group = module.draw();
         let origin = group.origin;
         assert_eq!((origin.x, origin.y), (rect().x0, rect().y0));
@@ -1303,7 +1412,7 @@ mod tests {
 
     #[test]
     fn wheel_over_a_knob_row_fine_tunes_that_knob() {
-        let (mut module, profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let y = scale_row_y();
 
         assert!(module.on_wheel(12, y, 0.0, 1.0));
@@ -1318,7 +1427,7 @@ mod tests {
 
     #[test]
     fn wheel_nudging_clamps_at_the_knob_range() {
-        let (mut module, profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let y = scale_row_y();
         for _ in 0..80 {
             module.on_wheel(12, y, 0.0, 1.0);
@@ -1332,7 +1441,7 @@ mod tests {
 
     #[test]
     fn quality_row_changes_the_bound_render_scale_and_clamps_to_user_range() {
-        let (mut module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let quality = Rc::new(RefCell::new(RenderQualityProfile::default()));
         module = module.with_render_quality(quality.clone());
 
@@ -1352,7 +1461,7 @@ mod tests {
 
     #[test]
     fn clicking_a_knob_row_cycles_presets_and_wraps() {
-        let (mut module, profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let y = scale_row_y();
 
         // Default 0.9 is a preset: the next click lands on 1.2.
@@ -1375,10 +1484,10 @@ mod tests {
 
     #[test]
     fn wheel_off_the_knob_rows_falls_through_to_the_viewport() {
-        let (mut module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         assert!(!module.on_wheel(12, rect().y0 + 1, 0.0, 1.0));
-        // One line below the bottom (quality) row: still fall-through.
-        assert!(!module.on_wheel(12, quality_row_y() - 1, 0.0, 1.0));
+        // One line below the bottom (visualizer) row: still fall-through.
+        assert!(!module.on_wheel(12, visualizer_row_y() - 1, 0.0, 1.0));
         assert!(!module.on_wheel(12, rect().y1 - 1, 0.0, 1.0));
     }
 
@@ -1398,7 +1507,7 @@ mod tests {
         // J: rows span their contents, not the whole module — the band
         // right of the values (including the scrollbar column) is list
         // scroll space, not knob fine-tune space.
-        let (mut module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         module.rect = short_rect();
         let top_row_screen_y = short_rect().y0 + PropertyRows::top_row_y(short_rect());
         // Local x 15 sits right of every row's rendered value span.
@@ -1416,7 +1525,7 @@ mod tests {
         // used the constructor's stale zero span until the first pointer
         // event re-placed it. A short module must draw the full-height bar
         // straight out of the box, with the hint row bar-free.
-        let (mut module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         module.rect = short_rect();
         let group = module.draw();
         let (bar_x, top, bottom) = match module.scrollbar_span() {
@@ -1446,7 +1555,7 @@ mod tests {
 
     #[test]
     fn wheel_over_a_rows_content_still_fine_tunes_when_the_list_scrolls() {
-        let (mut module, profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         module.rect = short_rect();
         let top_row_screen_y = short_rect().y0 + PropertyRows::top_row_y(short_rect());
         // Local x 12 is inside the scale row's rendered span (value ends
@@ -1458,7 +1567,7 @@ mod tests {
 
     #[test]
     fn row_tooltips_hug_their_rendered_content() {
-        let (module, _profile, _parallax, _depth, _layers, _zoom) = module();
+        let (module, _profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let hotspots = module.hotspots();
         // Local content starts at x 1; value_x is content_x + 9.
         let scale = hotspots
@@ -1476,7 +1585,7 @@ mod tests {
 
     #[test]
     fn clicks_right_of_a_rows_content_do_not_actuate_the_row() {
-        let (mut module, _profile, _parallax, depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, depth, _layers, _zoom) = module();
         depth.set_current(5);
         let depth_y = scale_row_y() - DEPTH_ROW as i32;
         // Inside the rendered span (the value '0' cell): click re-centers.
@@ -1498,7 +1607,7 @@ mod tests {
 
     #[test]
     fn edits_land_in_the_shared_profile_the_host_binds() {
-        let (mut module, profile, _parallax, _depth, _layers, _zoom) = module();
+        let (mut module, profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let floor_y = scale_row_y() - 2;
         module.on_wheel(12, floor_y, 0.0, -1.0);
         assert!((profile.borrow().near_floor_fraction - 0.26).abs() < 1e-4);
@@ -1507,7 +1616,7 @@ mod tests {
 
     #[test]
     fn draw_renders_knob_labels_and_live_values() {
-        let (module, profile, _parallax, _depth, _layers, _zoom) = module();
+        let (module, profile, _parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         profile.borrow_mut().scale_strength = 1.25;
         let group = module.draw();
         // Draw output is module-local: compare against the local top row.
@@ -1542,7 +1651,7 @@ mod tests {
 
     #[test]
     fn clicking_the_parallax_row_toggles_it_and_seeds_a_usable_strength() {
-        let (mut module, _profile, parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let y = row_screen_y(PARALLAX_TOGGLE_ROW);
         let x = rect().x0 + 3;
 
@@ -1569,7 +1678,7 @@ mod tests {
 
     #[test]
     fn wheel_over_the_strength_row_fine_tunes_and_clamps() {
-        let (mut module, _profile, parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let y = row_screen_y(PARALLAX_STRENGTH_ROW);
 
         assert!(module.on_wheel(12, y, 0.0, 1.0));
@@ -1587,7 +1696,7 @@ mod tests {
 
     #[test]
     fn clicking_the_strength_row_cycles_presets() {
-        let (mut module, _profile, parallax, _depth, _layers, _zoom) = module();
+        let (mut module, _profile, parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let y = row_screen_y(PARALLAX_STRENGTH_ROW);
 
         module.on_pointer_event(ModulePointerEvent::Click {
@@ -1601,7 +1710,7 @@ mod tests {
 
     #[test]
     fn wheel_on_the_toggle_row_flips_parallax_without_touching_perspective() {
-        let (mut module, profile, parallax, _depth, _layers, _zoom) = module();
+        let (mut module, profile, parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         let y = row_screen_y(PARALLAX_TOGGLE_ROW);
 
         assert!(module.on_wheel(12, y, 0.0, 1.0));
@@ -1611,7 +1720,7 @@ mod tests {
 
     #[test]
     fn draw_shows_the_parallax_state_and_strength() {
-        let (module, _profile, parallax, _depth, _layers, _zoom) = module();
+        let (module, _profile, parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         parallax.borrow_mut().enabled = true;
         parallax.borrow_mut().strength = 0.2;
         let group = module.draw();
@@ -1642,7 +1751,7 @@ mod tests {
 
     #[test]
     fn panel_edits_land_in_the_shared_parallax_profile_the_host_binds() {
-        let (module, _profile, parallax, _depth, _layers, _zoom) = module();
+        let (module, _profile, parallax, _layer_visualizer, _depth, _layers, _zoom) = module();
         assert_eq!(module.parallax_profile(), parallax);
     }
 
@@ -1660,7 +1769,7 @@ mod tests {
 
     #[test]
     fn wheel_over_the_layers_row_accumulates_host_drained_steps() {
-        let (mut module, _profile, _parallax, _depth, layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, layers, _zoom) = module();
         let y = layers_row_screen_y();
 
         assert!(module.on_wheel(12, y, 0.0, 1.0));
@@ -1672,7 +1781,7 @@ mod tests {
 
     #[test]
     fn clicking_the_layers_row_cycles_presets_through_the_link() {
-        let (mut module, _profile, _parallax, _depth, layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, layers, _zoom) = module();
         let y = layers_row_screen_y();
 
         // Host publishes the live radius (default 8 is a preset): the click
@@ -1701,7 +1810,7 @@ mod tests {
 
     #[test]
     fn draw_shows_the_host_published_layer_count() {
-        let (module, _profile, _parallax, _depth, layers, _zoom) = module();
+        let (module, _profile, _parallax, _layer_visualizer, _depth, layers, _zoom) = module();
         layers.set_current(12);
         let group = module.draw();
         let label_row_y = PropertyRows::top_row_y(rect());
@@ -1714,7 +1823,7 @@ mod tests {
     fn wheel_over_the_zoom_row_accumulates_host_drained_steps() {
         // J 2026-09-12: the zoom row drives the same camera zoom the − and +
         // keys drive — one multiplicative step per wheel notch.
-        let (mut module, _profile, _parallax, _depth, _layers, zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, zoom) = module();
         let y = zoom_row_screen_y();
 
         assert!(module.on_wheel(12, y, 0.0, 1.0));
@@ -1730,7 +1839,7 @@ mod tests {
 
     #[test]
     fn clicking_the_zoom_row_snaps_to_the_next_preset_through_the_link() {
-        let (mut module, _profile, _parallax, _depth, _layers, zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, _depth, _layers, zoom) = module();
         let y = zoom_row_screen_y();
 
         zoom.set_current(1.0);
@@ -1777,7 +1886,7 @@ mod tests {
 
     #[test]
     fn draw_shows_the_host_published_zoom_between_layers_and_quality() {
-        let (module, _profile, _parallax, _depth, _layers, zoom) = module();
+        let (module, _profile, _parallax, _layer_visualizer, _depth, _layers, zoom) = module();
         zoom.set_current(0.15);
         let group = module.draw();
         let label_row_y = PropertyRows::top_row_y(rect());
@@ -1794,7 +1903,7 @@ mod tests {
 
     #[test]
     fn wheel_over_the_depth_row_accumulates_host_drained_steps() {
-        let (mut module, profile, parallax, depth, _layers, _zoom) = module();
+        let (mut module, profile, parallax, _layer_visualizer, depth, _layers, _zoom) = module();
         let y = depth_row_screen_y();
 
         assert!(module.on_wheel(12, y, 0.0, 1.0));
@@ -1810,7 +1919,7 @@ mod tests {
 
     #[test]
     fn clicking_the_depth_row_asks_for_a_recenter_through_the_link() {
-        let (mut module, _profile, _parallax, depth, _layers, _zoom) = module();
+        let (mut module, _profile, _parallax, _layer_visualizer, depth, _layers, _zoom) = module();
         let y = depth_row_screen_y();
 
         // Host publishes a live depth, then the click must undo it.
@@ -1825,13 +1934,75 @@ mod tests {
 
     #[test]
     fn draw_shows_the_host_published_depth() {
-        let (module, _profile, _parallax, depth, _layers, _zoom) = module();
+        let (module, _profile, _parallax, _layer_visualizer, depth, _layers, _zoom) = module();
         depth.set_current(-3);
         let group = module.draw();
         let label_row_y = PropertyRows::top_row_y(rect());
         let row_text = row_text_at(&group, label_row_y - DEPTH_ROW as i32);
         assert!(row_text.contains("depth"), "got {row_text:?}");
         assert!(row_text.contains("-3"), "got {row_text:?}");
+    }
+
+    #[test]
+    fn clicking_the_visualizer_row_cycles_off_delta_on_and_wraps() {
+        let (mut module, _profile, _parallax, layer_visualizer, _depth, _layers, _zoom) = module();
+        let y = visualizer_row_y();
+        assert_eq!(layer_visualizer.borrow().mode, LayerVisualizerMode::Off);
+
+        module.on_pointer_event(ModulePointerEvent::Click {
+            x: 12,
+            y,
+            button: ModulePointerButton::Left,
+        });
+        assert_eq!(layer_visualizer.borrow().mode, LayerVisualizerMode::Delta);
+
+        module.on_pointer_event(ModulePointerEvent::Click {
+            x: 12,
+            y,
+            button: ModulePointerButton::Left,
+        });
+        assert_eq!(layer_visualizer.borrow().mode, LayerVisualizerMode::On);
+
+        module.on_pointer_event(ModulePointerEvent::Click {
+            x: 12,
+            y,
+            button: ModulePointerButton::Left,
+        });
+        assert_eq!(
+            layer_visualizer.borrow().mode,
+            LayerVisualizerMode::Off,
+            "On must wrap back to Off"
+        );
+    }
+
+    #[test]
+    fn wheel_on_the_visualizer_row_cycles_forward_up_and_backward_down() {
+        let (mut module, _profile, _parallax, layer_visualizer, _depth, _layers, _zoom) = module();
+        let y = visualizer_row_y();
+
+        assert!(module.on_wheel(12, y, 0.0, 1.0));
+        assert_eq!(layer_visualizer.borrow().mode, LayerVisualizerMode::Delta);
+        assert!(module.on_wheel(12, y, 0.0, 1.0));
+        assert_eq!(layer_visualizer.borrow().mode, LayerVisualizerMode::On);
+        assert!(module.on_wheel(12, y, 0.0, -1.0));
+        assert_eq!(layer_visualizer.borrow().mode, LayerVisualizerMode::Delta);
+    }
+
+    #[test]
+    fn draw_shows_the_visualizer_mode_between_quality_and_nothing_else() {
+        let (module, _profile, _parallax, layer_visualizer, _depth, _layers, _zoom) = module();
+        layer_visualizer.borrow_mut().mode = LayerVisualizerMode::Delta;
+        let group = module.draw();
+        let label_row_y = PropertyRows::top_row_y(rect());
+        let row_text = row_text_at(&group, label_row_y - VISUALIZER_ROW as i32);
+        assert!(row_text.contains("visualize"), "got {row_text:?}");
+        assert!(row_text.contains("delta"), "got {row_text:?}");
+    }
+
+    #[test]
+    fn panel_edits_land_in_the_shared_layer_visualizer_profile_the_host_binds() {
+        let (module, _profile, _parallax, layer_visualizer, _depth, _layers, _zoom) = module();
+        assert_eq!(module.layer_visualizer_profile(), layer_visualizer);
     }
 
     fn row_text_at(group: &CellGroup, row_y: i32) -> String {

@@ -10,14 +10,14 @@ use thaum_renderer_breath_fallback_clock::{FallbackBreathClock, FALLBACK_BREATH_
 use thaum_renderer_domain::{
     apply_debug_depth_post_effect_to_rgba, apply_debug_texture_post_effect_to_rgba,
     apply_debug_warble_post_effect_to_rgba, camera_rotation_for_camera,
-    encode_relative_depth_to_post_effect_bus, project_flat_2d_world_to_view_plane,
-    project_rotating_3d_world_to_view_plane, projected_plane_is_visible,
-    projected_plane_scale_factor, resolve_shaded_color, resolve_shaded_graphic,
-    resolve_shaded_texture, resolve_shaded_warble, resolve_shaded_weight, Camera,
-    CameraProjectedPoint, Cell, CellGroupIntakeBehavior, CellPoint, CellWeight, Composition,
-    DataLanes, FacingRotation, GlyphCellProfile, GlyphFontSet, IndexColorClampEffect, IndexedColor,
-    SideGraphic, SidedGraphic, SpriteAtlasSet, SpriteColorChannel, SpriteTileRaster, WorldPoint,
-    GLYPH_TILE_HEIGHT, GLYPH_TILE_WIDTH,
+    encode_relative_depth_to_post_effect_bus, layer_visualizer_tint,
+    project_flat_2d_world_to_view_plane, project_rotating_3d_world_to_view_plane,
+    projected_plane_is_visible, projected_plane_scale_factor, resolve_shaded_color,
+    resolve_shaded_graphic, resolve_shaded_texture, resolve_shaded_warble, resolve_shaded_weight,
+    Camera, CameraProjectedPoint, Cell, CellGroupIntakeBehavior, CellPoint, CellWeight,
+    Composition, DataLanes, FacingRotation, GlyphCellProfile, GlyphFontSet, IndexColorClampEffect,
+    IndexedColor, SideGraphic, SidedGraphic, SpriteAtlasSet, SpriteColorChannel, SpriteTileRaster,
+    WorldPoint, GLYPH_TILE_HEIGHT, GLYPH_TILE_WIDTH,
 };
 use thaum_renderer_window_surface::GlyphAtlasSceneData;
 pub use thaum_renderer_window_surface::{
@@ -32,9 +32,7 @@ pub use thaum_renderer_window_surface::{
 /// (frame provider, scene upload, texture acquire, record, submit,
 /// present) instead of just "the UI stopped".
 pub fn render_phase_name() -> &'static str {
-    thaum_renderer_window_surface::render_phase_name(
-        thaum_renderer_window_surface::render_phase(),
-    )
+    thaum_renderer_window_surface::render_phase_name(thaum_renderer_window_surface::render_phase())
 }
 
 mod effect_quads;
@@ -677,11 +675,15 @@ fn project_cell_to_surface_quads(
             shaded_weight.as_index() as u32,
             cell_center,
             projected_cell_clip_size,
-            resolve_shaded_color(
-                projected_cell.cell.color,
-                SpriteColorChannel::A,
-                IndexedColor::Material(thaum_renderer_domain::ColorBand::MediumLight),
-                &projected_cell.cell.shader_stack,
+            layer_visualizer_tint(
+                camera.layer_visualizer,
+                projected_cell.projected.plane,
+                resolve_shaded_color(
+                    projected_cell.cell.color,
+                    SpriteColorChannel::A,
+                    IndexedColor::Material(thaum_renderer_domain::ColorBand::MediumLight),
+                    &projected_cell.cell.shader_stack,
+                ),
             ),
             shaded_texture,
             shaded_warble,
@@ -704,11 +706,16 @@ fn project_cell_to_surface_quads(
                 &projected_cell.cell.shader_stack,
             )
             .map_err(anyhow::Error::msg)?;
-        let rgba = sprite_raster_to_atlas_rgba(
+        let mut rgba = sprite_raster_to_atlas_rgba(
             &raster,
             SPRITE_BINARY_ALPHA_THRESHOLD,
             glyph_placement.data.tile_width.max(1) as usize,
             glyph_placement.data.tile_height.max(1) as usize,
+        );
+        tint_rgba_bytes_with_layer_visualizer(
+            &mut rgba,
+            camera.layer_visualizer,
+            projected_cell.projected.plane,
         );
         let mut quad = sprite_cell_to_surface_quad(
             glyph_placement,
@@ -1093,6 +1100,33 @@ fn sprite_raster_to_atlas_rgba(
     )
 }
 
+/// Tints an already-stretched sprite RGBA buffer under the layer-visualizer
+/// profile, pixel by pixel. A fully transparent pixel (alpha 0) is left
+/// alone — there is no color there to tint, and tinting it would smuggle a
+/// faint background-colored halo into otherwise-empty space.
+fn tint_rgba_bytes_with_layer_visualizer(
+    rgba: &mut [u8],
+    profile: thaum_renderer_domain::LayerVisualizerProfile,
+    depth: i32,
+) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        if pixel[3] == 0 {
+            continue;
+        }
+        let color = [
+            pixel[0] as f32 / 255.0,
+            pixel[1] as f32 / 255.0,
+            pixel[2] as f32 / 255.0,
+            pixel[3] as f32 / 255.0,
+        ];
+        let tinted = layer_visualizer_tint(profile, depth, color);
+        pixel[0] = (tinted[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        pixel[1] = (tinted[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        pixel[2] = (tinted[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        pixel[3] = (tinted[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+}
+
 /// Stretch the selected sprite raster into the active render-cell footprint.
 /// Sprite-ratio mismatch is intentionally valid: unlike proportional glyphs,
 /// sprites scale rather than clip.
@@ -1141,10 +1175,11 @@ mod tests {
     use thaum_renderer_domain::{
         load_sided_declaration, project_world_to_view_plane, CameraRoll, CameraSwing, Cell,
         CellColor, CellFacing, CellGraphic, CellGroup, CellGroupFacing, CellGroupIntakeBehavior,
-        CellMaterialId, CellPoint, CellWeight, DataLanes, FacingVariant, SideGraphic, SidedGraphic,
-        SpriteGraphic, CELL_SHADER_LIGHT_MINUS_2, CELL_SHADER_LIGHT_PLUS_2,
-        CELL_SHADER_TEXTURE_SHIMMER, CELL_SHADER_VIVID_FLASH, CELL_SHADER_VIVID_FLASH_ALT,
-        CELL_SHADER_WARBLE_DIAGONAL, CELL_SHADER_WEIGHT_SIN, VIVID_FLASH_BREATH_PERIOD,
+        CellMaterialId, CellPoint, CellWeight, DataLanes, FacingVariant, LayerVisualizerMode,
+        LayerVisualizerProfile, SideGraphic, SidedGraphic, SpriteGraphic,
+        CELL_SHADER_LIGHT_MINUS_2, CELL_SHADER_LIGHT_PLUS_2, CELL_SHADER_TEXTURE_SHIMMER,
+        CELL_SHADER_VIVID_FLASH, CELL_SHADER_VIVID_FLASH_ALT, CELL_SHADER_WARBLE_DIAGONAL,
+        CELL_SHADER_WEIGHT_SIN, VIVID_FLASH_BREATH_PERIOD,
     };
 
     fn staged_asset_root() -> PathBuf {
@@ -2730,6 +2765,88 @@ mod tests {
         assert!(
             darker_color[0] < normal_color[0],
             "CELL_SHADER_LIGHT_MINUS_2 should darken the glyph's material color"
+        );
+    }
+
+    #[test]
+    fn build_window_surface_scene_tints_non_focus_depth_cells_under_the_layer_visualizer() {
+        let build_state = |group_world: WorldPoint, layer_visualizer: LayerVisualizerProfile| {
+            let mut camera = Camera::default();
+            camera.layer_visualizer = layer_visualizer;
+            BootState {
+                camera,
+                composition: Composition {
+                    groups: vec![CellGroup::from_cells(
+                        group_world,
+                        [Cell {
+                            position: CellPoint::origin(),
+                            graphic: CellGraphic::Glyph('A'),
+                            color: CellColor::Material(CellMaterialId::GrayScale),
+                            weight: CellWeight::TWO,
+                            ..Cell::default()
+                        }],
+                    )],
+                    pass_order: Vec::new(),
+                    revision: 0,
+                    flat_2d_screen_locked: false,
+                }
+                .with_natural_pass_order(),
+                data_lanes: DataLanes::default(),
+                config: BootConfig {
+                    asset_root: staged_asset_root(),
+                    ..BootConfig::default()
+                },
+                uses_fallback_breath: false,
+            }
+        };
+        let lit_quad = |scene: &WindowSurfaceScene| {
+            scene
+                .quads
+                .iter()
+                .find(|quad| quad.color[3] > 0.0)
+                .expect("the glyph paints at least one visible quad")
+                .color
+        };
+        let on_profile = LayerVisualizerProfile {
+            mode: LayerVisualizerMode::On,
+            delta_strength: 0.0,
+            background: [1.0, 1.0, 1.0, 1.0],
+        };
+
+        let off_focus_plane = WorldPoint { x: 0, y: 0, z: 4 };
+        let untinted = lit_quad(
+            &build_window_surface_scene(&build_state(
+                off_focus_plane,
+                LayerVisualizerProfile::default(),
+            ))
+            .unwrap(),
+        );
+        let tinted = lit_quad(
+            &build_window_surface_scene(&build_state(off_focus_plane, on_profile)).unwrap(),
+        );
+        assert_ne!(
+            tinted, untinted,
+            "a non-focus-plane cell must tint toward the background under layer-visualizer On"
+        );
+        assert!(
+            tinted[0] > untinted[0] && tinted[1] > untinted[1] && tinted[2] > untinted[2],
+            "tinting toward a white background must brighten every channel"
+        );
+
+        let on_focus_plane = WorldPoint::origin();
+        let focus_untinted = lit_quad(
+            &build_window_surface_scene(&build_state(
+                on_focus_plane,
+                LayerVisualizerProfile::default(),
+            ))
+            .unwrap(),
+        );
+        let focus_still_untinted = lit_quad(
+            &build_window_surface_scene(&build_state(on_focus_plane, on_profile)).unwrap(),
+        );
+        assert_eq!(
+            focus_untinted, focus_still_untinted,
+            "the focus plane itself must never tint, even under layer-visualizer On"
         );
     }
 

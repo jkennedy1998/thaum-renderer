@@ -43,6 +43,8 @@ pub mod command_bar;
 pub mod composition;
 #[path = "composition/composition_hash.rs"]
 pub mod composition_hash;
+#[path = "modules/shared/module-connectors/connector_stack.rs"]
+pub mod connector_stack;
 #[path = "controls/controls.rs"]
 pub mod controls;
 #[path = "modules/individuals/controls-panel/controls_panel_module.rs"]
@@ -57,8 +59,6 @@ pub mod debug_log;
 pub mod module;
 #[path = "modules/shared/module-connectors/module_connectors.rs"]
 pub mod module_connectors;
-#[path = "modules/shared/module-connectors/connector_stack.rs"]
-pub mod connector_stack;
 #[path = "modules/shared/module-gizmos/module_gizmos.rs"]
 pub mod module_gizmos;
 #[path = "modules/shared/panel-chrome/panel_chrome.rs"]
@@ -97,8 +97,8 @@ pub use camera::{
     active_depth_axis_for_swing, active_depth_direction_for_swing,
     build_visible_plane_stack_around_focus, camera_facing_for_swing, camera_rotation_for_camera,
     camera_view_orientation_for_camera, camera_view_orientation_for_swing,
-    derive_visible_plane_stack_from_world_points, focus_plane_for_camera,
-    project_flat_2d_world_to_view_plane, project_rotating_3d_world_to_view_plane,
+    derive_visible_plane_stack_from_world_points, focus_plane_for_camera, layer_visualizer_tint,
+    lerp_color, project_flat_2d_world_to_view_plane, project_rotating_3d_world_to_view_plane,
     project_world_relative_to_view, project_world_to_camera_units, project_world_to_view_plane,
     project_world_to_view_plane_for_intake, projected_plane_is_visible,
     projected_plane_scale_factor, remap_camera_units_to_active_plane_world,
@@ -106,8 +106,9 @@ pub use camera::{
     remap_surface_units_to_flat_2d_local, unproject_flat_2d_view_plane_to_local,
     unproject_view_plane_to_world, unproject_view_relative_to_world, view_relative_facing,
     visible_plane_stack_for_camera, Camera, CameraPresentationAction, CameraProjectedPoint,
-    CameraProjectionMode, CameraRoll, CameraSwing, CameraViewOrientation, ParallaxProfile,
-    PerspectiveProfile, ViewRelativePoint, VisiblePlaneStack,
+    CameraProjectionMode, CameraRoll, CameraSwing, CameraViewOrientation, LayerVisualizerMode,
+    LayerVisualizerProfile, ParallaxProfile, PerspectiveProfile, ViewRelativePoint,
+    VisiblePlaneStack, LAYER_VISUALIZER_MAX_TINT,
 };
 pub use camera_perspective_module::{
     CameraDepthLink, CameraLayersLink, CameraPerspectiveModule, CameraZoomCommand, CameraZoomLink,
@@ -151,6 +152,7 @@ pub use command_bar::{
 };
 pub use composition::{compose_cells, ComposedCell, Composition};
 pub use composition_hash::composition_content_hash;
+pub use connector_stack::ConnectorStack;
 pub use controls::{
     profile::{conflicting_actions, effective_bindings, format_raw_input, ControlsProfile},
     typing_mode::{TypingMode, TypingRoute},
@@ -163,7 +165,6 @@ pub use module::{
     BlankPanelModule, Module, ModulePointerButton, ModulePointerEvent, ModuleRect, ModuleRegistry,
 };
 pub use module_connectors::{ConnectorSide, ConnectorVisualState, ModuleConnector};
-pub use connector_stack::ConnectorStack;
 pub use module_gizmos::{
     char_button_cell, title_hotspot, GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState, ResizeEdge,
 };

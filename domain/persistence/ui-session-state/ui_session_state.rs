@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Camera, CameraProjectionMode, CameraRoll, CameraSwing, CellPoint, ModuleRect, ParallaxProfile,
-    PerspectiveProfile, UiColorRole, UiPalette, WorldPoint,
+    Camera, CameraProjectionMode, CameraRoll, CameraSwing, CellPoint, LayerVisualizerMode,
+    LayerVisualizerProfile, ModuleRect, ParallaxProfile, PerspectiveProfile, UiColorRole,
+    UiPalette, WorldPoint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +82,12 @@ pub struct PersistedCameraUiState {
     pub parallax_enabled: bool,
     #[serde(default = "default_parallax_strength")]
     pub parallax_strength: f32,
+    #[serde(default = "default_layer_visualizer_mode")]
+    pub layer_visualizer_mode: String,
+}
+
+fn default_layer_visualizer_mode() -> String {
+    format!("{:?}", LayerVisualizerMode::default())
 }
 
 fn default_perspective_scale_strength() -> f32 {
@@ -120,6 +127,7 @@ impl PersistedCameraUiState {
             perspective_near_floor_fraction: camera.perspective.near_floor_fraction,
             parallax_enabled: camera.parallax.enabled,
             parallax_strength: camera.parallax.strength,
+            layer_visualizer_mode: format!("{:?}", camera.layer_visualizer.mode),
         }
     }
 
@@ -160,6 +168,10 @@ impl PersistedCameraUiState {
             enabled: self.parallax_enabled,
             strength: self.parallax_strength,
             offset: [0.0, 0.0],
+        };
+        camera.layer_visualizer = LayerVisualizerProfile {
+            mode: layer_visualizer_mode_from_name(&self.layer_visualizer_mode).unwrap_or_default(),
+            ..LayerVisualizerProfile::default()
         };
     }
 }
@@ -255,6 +267,15 @@ fn projection_mode_from_name(name: &str) -> Option<CameraProjectionMode> {
     match name {
         "Perspective" => Some(CameraProjectionMode::Perspective),
         "Orthographic" => Some(CameraProjectionMode::Orthographic),
+        _ => None,
+    }
+}
+
+fn layer_visualizer_mode_from_name(name: &str) -> Option<LayerVisualizerMode> {
+    match name {
+        "Off" => Some(LayerVisualizerMode::Off),
+        "Delta" => Some(LayerVisualizerMode::Delta),
+        "On" => Some(LayerVisualizerMode::On),
         _ => None,
     }
 }

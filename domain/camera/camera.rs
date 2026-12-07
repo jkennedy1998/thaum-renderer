@@ -1,3 +1,5 @@
+#[path = "layer-visualizer/layer_visualizer.rs"]
+pub mod layer_visualizer;
 #[path = "parallax/parallax.rs"]
 pub mod parallax;
 #[path = "perspective/perspective.rs"]
@@ -16,6 +18,10 @@ pub mod swing;
 pub mod view_orientation;
 
 use crate::{coordinate_space::CellPoint, coordinate_space::WorldPoint, GlobalDirection};
+pub use layer_visualizer::{
+    layer_visualizer_tint, lerp_color, LayerVisualizerMode, LayerVisualizerProfile,
+    LAYER_VISUALIZER_MAX_TINT,
+};
 pub use parallax::{parallax_screen_offset, ParallaxProfile};
 pub use perspective::{
     depth_position_spread, depth_scale_factor, eased_signed_depth_units, PerspectiveProfile,
@@ -57,6 +63,10 @@ pub struct Camera {
     /// User-tunable mouse parallax (toggle + strength; the pointer offset is
     /// host-fed each frame). Default is disabled so the look is unchanged.
     pub parallax: ParallaxProfile,
+    /// User-tunable layer visualizer (off/delta/on tint toward the
+    /// background color, host-fed delta strength + resolved background).
+    /// Default is off so the look is unchanged.
+    pub layer_visualizer: LayerVisualizerProfile,
     /// Continuous, per-viewer pose whose nearest authored frame updates
     /// `swing`/`roll`. It never replaces the 24-state downstream contract.
     pub presentation: CameraPresentation,
@@ -80,6 +90,7 @@ impl Default for Camera {
             projection_mode: CameraProjectionMode::Perspective,
             perspective: PerspectiveProfile::default(),
             parallax: ParallaxProfile::default(),
+            layer_visualizer: LayerVisualizerProfile::default(),
             presentation: CameraPresentation::default(),
             visible_plane_radius: 8,
             visible_plane_depth_offset: 0,
