@@ -4,21 +4,28 @@ use crate::{
     push_text_cells, title_hotspot, Cell, CellGraphic, CellGroup, CellGroupIntakeBehavior,
     CellPoint, CellWeight, GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState, Hotspot, Module,
     ModulePointerButton, ModulePointerEvent, ModuleRect, PanelChrome, PersistedModuleUiState,
-    PresetListAction, PresetListController, UiColorPreset, UiColorRole, UiLayoutPreset, UiPalette,
-    WorldPoint,
+    PresetListAction, PresetListController, ScrollState, UiColorPreset, UiColorRole,
+    UiLayoutPreset, UiPalette, WorldPoint,
 };
 
-const PRESET_VIEWPORT_ROWS: usize = 2;
+/// The three sections share the panel's content rows equally (J 2026-12-11):
+/// interface preset, interface scheme, and set scheme each grow as the panel
+/// grows, and each scrolls whatever does not fit its share.
+const SECTION_COUNT: usize = 3;
+
+/// Rows every view carries regardless of height: one heading per section
+/// plus the save row under each preset list.
+const FIXED_SECTION_ROWS: usize = SECTION_COUNT + 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UiRow {
-    LayoutHeading,
-    LayoutPreset(usize),
-    LayoutSave,
-    ColorHeading,
-    ColorPreset(usize),
-    ColorSave,
-    RolesHeading,
+    InterfacePresetHeading,
+    InterfacePreset(usize),
+    InterfacePresetSave,
+    InterfaceSchemeHeading,
+    InterfaceScheme(usize),
+    InterfaceSchemeSave,
+    SetSchemeHeading,
     Role(UiColorRole),
 }
 
@@ -39,6 +46,7 @@ pub struct UiCustomizationModule {
     color_presets: Rc<RefCell<Vec<UiColorPreset>>>,
     layout_list: PresetListController,
     color_list: PresetListController,
+    role_scroll: ScrollState,
     capture_layout: Option<Box<dyn Fn() -> UiLayoutPreset>>,
     apply_layout: Option<Box<dyn Fn(&UiLayoutPreset)>>,
 }
@@ -65,9 +73,29 @@ impl UiCustomizationModule {
             color_presets: Rc::new(RefCell::new(Vec::new())),
             layout_list: PresetListController::new(),
             color_list: PresetListController::new(),
+            role_scroll: ScrollState::new(),
             capture_layout: None,
             apply_layout: None,
         }
+    }
+
+    /// Visible rows per section, split equally across the three sections
+    /// from the panel's live content height. A taller panel grows every
+    /// section; a shorter one shrinks them to a one-row minimum and the
+    /// overflow scrolls inside each section. The remainder rows go to the
+    /// preset lists first because those grow with user content.
+    fn section_viewports(&self) -> [usize; SECTION_COUNT] {
+        let (_, content_height) = PanelChrome::content_size(self.rect);
+        let shareable = (content_height.max(0) as usize)
+            .saturating_sub(FIXED_SECTION_ROWS)
+            .max(SECTION_COUNT);
+        let base = shareable / SECTION_COUNT;
+        let remainder = shareable % SECTION_COUNT;
+        [
+            base + usize::from(remainder > 0),
+            base + usize::from(remainder > 1),
+            base,
+        ]
     }
 
     /// Connect user-owned named libraries and the application's camera/module
@@ -93,8 +121,9 @@ impl UiCustomizationModule {
         (content_x, content_y, content_x + content_width - 1)
     }
 
-    /// Visible rows lay out from the content top downward. A short resized
-    /// panel clips lower rows rather than letting them draw past its border.
+    /// Visible rows lay out from the content top downward. Each section
+    /// shows only its equal share of the panel, so a short resized panel
+    /// scrolls inside sections rather than clipping the lower ones.
     fn rows(&self) -> Vec<(i32, UiRow)> {
         let (_, content_y, _) = self.content_bounds();
         let (_, content_height) = PanelChrome::content_size(self.rect);
@@ -107,24 +136,31 @@ impl UiCustomizationModule {
             y -= 1;
         };
 
-        push(UiRow::LayoutHeading);
+        let [preset_viewport, scheme_viewport, role_viewport] = self.section_viewports();
+        push(UiRow::InterfacePresetHeading);
         for index in self
             .layout_list
-            .visible_indices(self.layout_presets.borrow().len(), PRESET_VIEWPORT_ROWS)
+            .visible_indices(self.layout_presets.borrow().len(), preset_viewport)
         {
-            push(UiRow::LayoutPreset(index));
+            push(UiRow::InterfacePreset(index));
         }
-        push(UiRow::LayoutSave);
-        push(UiRow::ColorHeading);
+        push(UiRow::InterfacePresetSave);
+        push(UiRow::InterfaceSchemeHeading);
         for index in self
             .color_list
-            .visible_indices(self.color_presets.borrow().len(), PRESET_VIEWPORT_ROWS)
+            .visible_indices(self.color_presets.borrow().len(), scheme_viewport)
         {
-            push(UiRow::ColorPreset(index));
+            push(UiRow::InterfaceScheme(index));
         }
-        push(UiRow::ColorSave);
-        push(UiRow::RolesHeading);
-        for role in UiColorRole::ALL {
+        push(UiRow::InterfaceSchemeSave);
+        push(UiRow::SetSchemeHeading);
+        let roles = UiColorRole::ALL;
+        let role_max = ScrollState::max_offset(roles.len(), role_viewport);
+        let role_start = self.role_scroll.offset().min(role_max);
+        for role in roles[role_start..(role_start + role_viewport).min(roles.len())]
+            .iter()
+            .copied()
+        {
             push(UiRow::Role(role));
         }
         rows
@@ -247,17 +283,25 @@ impl Module for UiCustomizationModule {
         )];
         custom.extend(self.rows().into_iter().filter_map(|(y, row)| {
             let (title, description) = match row {
-                UiRow::LayoutHeading | UiRow::ColorHeading | UiRow::RolesHeading => return None,
-                UiRow::LayoutPreset(_) => (
-                    "layout preset",
+                UiRow::InterfacePresetHeading
+                | UiRow::InterfaceSchemeHeading
+                | UiRow::SetSchemeHeading => return None,
+                UiRow::InterfacePreset(_) => (
+                    "interface preset",
                     "left click applies; double left click renames; double right click deletes",
                 ),
-                UiRow::LayoutSave => ("save layout", "left click saves the current camera and panels"),
-                UiRow::ColorPreset(_) => (
-                    "color preset",
+                UiRow::InterfacePresetSave => (
+                    "save interface preset",
+                    "left click saves the current camera and panels",
+                ),
+                UiRow::InterfaceScheme(_) => (
+                    "interface scheme",
                     "left or right click applies; double left click renames; double right click deletes",
                 ),
-                UiRow::ColorSave => ("save colors", "left click saves the current semantic palette"),
+                UiRow::InterfaceSchemeSave => (
+                    "save interface scheme",
+                    "left click saves the current semantic palette",
+                ),
                 UiRow::Role(role) => (
                     role.label(),
                     "left click recolors from the left hand; right click uses the right hand",
@@ -308,18 +352,18 @@ impl Module for UiCustomizationModule {
         let vivid = self.palette.get(UiColorRole::Vivid);
         for (y, row) in self.rows() {
             match row {
-                UiRow::LayoutHeading => {
+                UiRow::InterfacePresetHeading => {
                     push_text_cells(
                         &mut cells,
                         1,
                         y,
-                        "LAYOUTS",
+                        "INTERFACE PRESET",
                         bright,
                         CellWeight::from_index_clamped(2),
                         max_x,
                     );
                 }
-                UiRow::LayoutPreset(index) => {
+                UiRow::InterfacePreset(index) => {
                     let presets = self.layout_presets.borrow();
                     if let Some(preset) = presets.get(index) {
                         let display = self.layout_list.rename_display(index, &preset.name);
@@ -334,29 +378,29 @@ impl Module for UiCustomizationModule {
                         );
                     }
                 }
-                UiRow::LayoutSave => {
+                UiRow::InterfacePresetSave => {
                     push_text_cells(
                         &mut cells,
                         1,
                         y,
-                        "+ SAVE LAYOUT",
+                        "+ SAVE PRESET",
                         vivid,
                         CellWeight::from_index_clamped(1),
                         max_x,
                     );
                 }
-                UiRow::ColorHeading => {
+                UiRow::InterfaceSchemeHeading => {
                     push_text_cells(
                         &mut cells,
                         1,
                         y,
-                        "COLORS",
+                        "INTERFACE SCHEME",
                         bright,
                         CellWeight::from_index_clamped(2),
                         max_x,
                     );
                 }
-                UiRow::ColorPreset(index) => {
+                UiRow::InterfaceScheme(index) => {
                     let presets = self.color_presets.borrow();
                     if let Some(preset) = presets.get(index) {
                         let display = self.color_list.rename_display(index, &preset.name);
@@ -371,23 +415,23 @@ impl Module for UiCustomizationModule {
                         );
                     }
                 }
-                UiRow::ColorSave => {
+                UiRow::InterfaceSchemeSave => {
                     push_text_cells(
                         &mut cells,
                         1,
                         y,
-                        "+ SAVE COLORS",
+                        "+ SAVE SCHEME",
                         vivid,
                         CellWeight::from_index_clamped(1),
                         max_x,
                     );
                 }
-                UiRow::RolesHeading => {
+                UiRow::SetSchemeHeading => {
                     push_text_cells(
                         &mut cells,
                         1,
                         y,
-                        "ROLES",
+                        "SET SCHEME",
                         bright,
                         CellWeight::from_index_clamped(2),
                         max_x,
@@ -436,7 +480,7 @@ impl Module for UiCustomizationModule {
                     return;
                 }
                 match self.row_at(x, y) {
-                    Some(UiRow::LayoutSave) => {
+                    Some(UiRow::InterfacePresetSave) => {
                         if self.layout_list.on_save_click(button) == Some(PresetListAction::Save) {
                             if let Some(capture) = self.capture_layout.as_ref() {
                                 let mut preset = capture();
@@ -446,14 +490,14 @@ impl Module for UiCustomizationModule {
                             }
                         }
                     }
-                    Some(UiRow::LayoutPreset(index)) => {
+                    Some(UiRow::InterfacePreset(index)) => {
                         self.color_list.clear_transient_state();
                         let action =
                             self.layout_list
                                 .on_preset_click(index, button, Instant::now());
                         self.apply_layout_action(action);
                     }
-                    Some(UiRow::ColorSave) => {
+                    Some(UiRow::InterfaceSchemeSave) => {
                         if self.color_list.on_save_click(button) == Some(PresetListAction::Save) {
                             let name = format!("colors {}", self.color_presets.borrow().len() + 1);
                             self.color_presets
@@ -461,7 +505,7 @@ impl Module for UiCustomizationModule {
                                 .push(UiColorPreset::capture(name, &self.palette));
                         }
                     }
-                    Some(UiRow::ColorPreset(index)) => {
+                    Some(UiRow::InterfaceScheme(index)) => {
                         self.layout_list.clear_transient_state();
                         let action = self
                             .color_list
@@ -475,7 +519,11 @@ impl Module for UiCustomizationModule {
                         }
                     }
                     None
-                    | Some(UiRow::LayoutHeading | UiRow::ColorHeading | UiRow::RolesHeading) => {}
+                    | Some(
+                        UiRow::InterfacePresetHeading
+                        | UiRow::InterfaceSchemeHeading
+                        | UiRow::SetSchemeHeading,
+                    ) => {}
                 }
             }
             ModulePointerEvent::Move { x, y } => {
@@ -497,18 +545,35 @@ impl Module for UiCustomizationModule {
 
     fn on_wheel(&mut self, x: i32, y: i32, _delta_x: f32, delta_y: f32) -> bool {
         match self.row_at(x, y) {
-            Some(UiRow::LayoutHeading | UiRow::LayoutPreset(_) | UiRow::LayoutSave) => {
+            Some(
+                UiRow::InterfacePresetHeading
+                | UiRow::InterfacePreset(_)
+                | UiRow::InterfacePresetSave,
+            ) => {
+                let [preset_viewport, _, _] = self.section_viewports();
                 self.layout_list.on_wheel(
                     delta_y,
                     self.layout_presets.borrow().len(),
-                    PRESET_VIEWPORT_ROWS,
+                    preset_viewport,
                 )
             }
-            Some(UiRow::ColorHeading | UiRow::ColorPreset(_) | UiRow::ColorSave) => {
+            Some(
+                UiRow::InterfaceSchemeHeading
+                | UiRow::InterfaceScheme(_)
+                | UiRow::InterfaceSchemeSave,
+            ) => {
+                let [_, scheme_viewport, _] = self.section_viewports();
                 self.color_list.on_wheel(
                     delta_y,
                     self.color_presets.borrow().len(),
-                    PRESET_VIEWPORT_ROWS,
+                    scheme_viewport,
+                )
+            }
+            Some(UiRow::SetSchemeHeading | UiRow::Role(_)) => {
+                let [_, _, role_viewport] = self.section_viewports();
+                self.role_scroll.wheel(
+                    delta_y,
+                    ScrollState::max_offset(UiColorRole::ALL.len(), role_viewport),
                 )
             }
             _ => false,
@@ -608,7 +673,7 @@ mod tests {
 
         click(
             &mut module,
-            UiRow::LayoutPreset(0),
+            UiRow::InterfacePreset(0),
             ModulePointerButton::Left,
         );
 
@@ -634,7 +699,7 @@ mod tests {
 
         click(
             &mut module,
-            UiRow::ColorPreset(0),
+            UiRow::InterfaceScheme(0),
             ModulePointerButton::Right,
         );
 
@@ -645,8 +710,10 @@ mod tests {
     #[test]
     fn two_lists_scroll_independently() {
         let palette = UiPalette::default();
+        // Eight entries per list so each list overflows its equal share of
+        // the panel and actually has something to scroll.
         let layouts = Rc::new(RefCell::new(
-            (0..4)
+            (0..8)
                 .map(|index| {
                     UiLayoutPreset::capture(
                         format!("layout {index}"),
@@ -657,7 +724,7 @@ mod tests {
                 .collect(),
         ));
         let colors = Rc::new(RefCell::new(
-            (0..4)
+            (0..8)
                 .map(|index| UiColorPreset::capture(format!("colors {index}"), &palette))
                 .collect(),
         ));
@@ -667,8 +734,8 @@ mod tests {
             || UiLayoutPreset::capture("saved", crate::Camera::default(), Vec::new()),
             |_| {},
         );
-        let layout_y = module.rect.y0 + module.row_y(UiRow::LayoutHeading).unwrap();
-        let color_y = module.rect.y0 + module.row_y(UiRow::ColorHeading).unwrap();
+        let layout_y = module.rect.y0 + module.row_y(UiRow::InterfacePresetHeading).unwrap();
+        let color_y = module.rect.y0 + module.row_y(UiRow::InterfaceSchemeHeading).unwrap();
 
         assert!(module.on_wheel(3, layout_y, 0.0, -1.0));
         assert_eq!(module.layout_list.scroll_offset(), 1);
@@ -689,23 +756,104 @@ mod tests {
             |_| {},
         );
 
-        click(&mut module, UiRow::LayoutSave, ModulePointerButton::Left);
-        click(&mut module, UiRow::ColorSave, ModulePointerButton::Left);
+        click(
+            &mut module,
+            UiRow::InterfacePresetSave,
+            ModulePointerButton::Left,
+        );
+        click(
+            &mut module,
+            UiRow::InterfaceSchemeSave,
+            ModulePointerButton::Left,
+        );
         assert_eq!(layouts.borrow().len(), 1);
         assert_eq!(colors.borrow().len(), 1);
 
         click(
             &mut module,
-            UiRow::ColorPreset(0),
+            UiRow::InterfaceScheme(0),
             ModulePointerButton::Left,
         );
         click(
             &mut module,
-            UiRow::ColorPreset(0),
+            UiRow::InterfaceScheme(0),
             ModulePointerButton::Left,
         );
         assert!(module.on_key_capture("M"));
         assert!(module.on_key_capture("ENTER"));
         assert_eq!(colors.borrow()[0].name, "M");
+    }
+
+    #[test]
+    fn sections_share_content_rows_equally_and_scroll_their_overflow() {
+        let palette = UiPalette::default();
+        let layouts = Rc::new(RefCell::new(
+            (0..8)
+                .map(|index| {
+                    UiLayoutPreset::capture(
+                        format!("layout {index}"),
+                        crate::Camera::default(),
+                        Vec::new(),
+                    )
+                })
+                .collect(),
+        ));
+        let colors = Rc::new(RefCell::new(Vec::new()));
+        let mut module = module(palette).with_preset_libraries(
+            layouts,
+            colors,
+            || UiLayoutPreset::capture("saved", crate::Camera::default(), Vec::new()),
+            |_| {},
+        );
+
+        // Content height 21 minus the five fixed heading/save rows leaves 16
+        // rows to split: 6 + 5 + 5 across the three sections.
+        assert_eq!(module.section_viewports(), [6, 5, 5]);
+
+        // The set-scheme section scrolls its seven fixed roles within its
+        // share instead of being clipped by the preset lists.
+        let role_y = module.rect.y0
+            + module
+                .row_y(UiRow::Role(UiColorRole::ALL[0]))
+                .expect("first visible role row");
+        assert!(module.on_wheel(3, role_y, 0.0, -1.0));
+        let visible_roles: Vec<_> = module
+            .rows()
+            .into_iter()
+            .filter_map(|(_, row)| match row {
+                UiRow::Role(role) => Some(role),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visible_roles.len(), 5);
+        assert_eq!(visible_roles[0], UiColorRole::ALL[1]);
+    }
+
+    #[test]
+    fn a_taller_panel_grows_every_section_instead_of_clipping() {
+        let palette = UiPalette::default();
+        let mut module = module(palette);
+        module.rect.y1 = module.rect.y1 + 6;
+
+        // Content height 27 minus the five fixed rows leaves 22 rows:
+        // 8 + 7 + 7, so all seven roles fit without scrolling.
+        assert_eq!(module.section_viewports(), [8, 7, 7]);
+        let role_count = module
+            .rows()
+            .into_iter()
+            .filter(|(_, row)| matches!(row, UiRow::Role(_)))
+            .count();
+        assert_eq!(role_count, UiColorRole::ALL.len());
+    }
+
+    #[test]
+    fn a_short_panel_keeps_one_row_per_section_minimum() {
+        let palette = UiPalette::default();
+        let mut module = module(palette);
+        module.rect.y1 = module.rect.y0 + 5;
+
+        // Content height 2 cannot honor the five fixed rows; every section
+        // still keeps its one-row share and scrolls the rest.
+        assert_eq!(module.section_viewports(), [1, 1, 1]);
     }
 }

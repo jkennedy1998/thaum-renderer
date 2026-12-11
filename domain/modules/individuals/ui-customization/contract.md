@@ -1,11 +1,12 @@
 # thaum-renderer/domain/modules/individuals/ui-customization
 
 ## purpose
-Own the renderer's visible **UI** panel: two independently scrollable named preset lists for user UI layouts and semantic palettes, alongside direct per-role palette editing.
+Own the renderer's visible **UI** panel: two independently scrollable named preset lists for user UI layouts and semantic palettes, alongside direct per-role palette editing. Its three sections — **interface preset**, **interface scheme**, and **set scheme** — share the panel's content rows equally and scroll their own overflow.
 
 ## owns
 - `UiCustomizationModule` drawing, row geometry, hit testing, list wheel routing, hotspots, and gizmo behavior
-- two composed `PresetListController` instances: Layouts and Colors
+- two composed `PresetListController` instances: interface preset (layouts) and interface scheme (colors)
+- the equal-share section viewport split and the set-scheme role scroll
 - layout/color save, apply, rename, and delete event handling against host-provided shared libraries
 - direct left/right hand color assignment to individual `UiColorRole` entries
 
@@ -57,3 +58,5 @@ Own the renderer's visible **UI** panel: two independently scrollable named pres
 ## notes
 - There is deliberately no reset UI control. Named Layout and Color entries are the sole UI-setup switching surface.
 - Preset libraries are shared handles because the application owns persistence; the panel only mutates them in response to explicit user interaction.
+- Section viewports are computed from the live panel height, never a fixed row count: a taller panel grows all three sections equally, a shorter one scrolls inside each. The remainder rows go to the preset lists first because they grow with user content.
+- Potential future improvement (J 2026-12-11): a dedicated camera pan/zoom preset kind. Layout presets already capture camera zoom and HUD pan, so no separate mechanism exists yet.

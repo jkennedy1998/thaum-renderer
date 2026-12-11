@@ -43,3 +43,20 @@
 ### 2026-12-11T14-30-00Z-no-reset-ui-button
 - j-quote: "lets omit the button. the entries to different UI layouts / color setups is through here."
 - interpretation: remove the painter command-bar RESET LAYOUT action and provide no reset replacement inside UI. Named Layout and Color preset entries are the only UI setup switching surface.
+
+### 2026-12-11T21-08-00Z-three-sections-renamed
+- j-quote: "let's do these three let's do UI layouts Actually let's make it \"interface preset\" \"interface scheme\" and \"set scheme\""
+- interpretation: the UI panel's three categories are named interface preset (layout list), interface scheme (color list), and set scheme (per-role editing), replacing the LAYOUTS/COLORS/ROLES labels.
+
+### 2026-12-11T21-08-00Z-sections-share-height-equally
+- j-quote: "I wish that it would expand out wider if the module was taller so that it would fit the contents and then scroll the rest that didn't fit ideally equally for the three categories"
+- interpretation: section viewports are computed from the panel's live height and split equally across the three sections; overflow scrolls inside each section instead of lower sections being clipped.
+
+### 2026-12-11T21-08-00Z-ui-panel-always-open-top-right
+- j-quote: "the UI module I think it would be nice if it was always open on each of these four presets probably on the right side of all of the contents that are open"
+- model-quote: "let's make sure the UI module is on the top right of all of the four setups"
+- interpretation: every starter layout (Grand/Large/Mid/Mini) carries the UI panel open, positioned right of the rightmost open module and top-aligned with the topmost open module; it may start partly outside the standard view.
+
+### 2026-12-11T21-08-00Z-camera-pan-zoom-preset-is-future-work
+- j-quote: "I wonder if it would even make sense to save where the camera is. Like the the Pan if we could save the pan and the zoom in those UI presets I think that would be really good because that's what I that's what I built the UI resets for is I built them to B in particular camera views. I don't think we need to do that in this pass actually maybe we could leave a note there that that's a potential improvement"
+- interpretation: a dedicated camera pan/zoom preset kind is recorded as a potential future improvement, not this pass; layout presets already capture camera zoom and HUD pan today.
