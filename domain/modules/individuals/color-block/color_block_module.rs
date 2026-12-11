@@ -148,6 +148,9 @@ pub struct ColorBlockModule {
     drag_target: Option<DragTarget>,
     gizmos: GizmoBar,
     gizmo_state: GizmoState,
+    /// Hover over the clamp toggle (the extra gizmo beside the seamless
+    /// gizmo), for its vivid hover treatment.
+    clamp_hovered: bool,
     hidden: bool,
 }
 
@@ -166,6 +169,7 @@ impl ColorBlockModule {
             drag_target: None,
             gizmos: GizmoBar::standard(),
             gizmo_state: GizmoState::new(),
+            clamp_hovered: false,
             hidden: false,
         }
     }
@@ -222,6 +226,33 @@ impl ColorBlockModule {
         self.selected_rgb
     }
 
+    /// The color a click at absolute point `(x, y)` would pick — the
+    /// resolved (palette-snapped when clamped) field/slider color — or
+    /// `None` when the point is outside the field and hue slider. The
+    /// same hit-test a click uses, without mutating the selection, so
+    /// wrappers can key double-click detection on the picked color.
+    pub fn picked_rgb_at(&self, x: i32, y: i32) -> Option<[u8; 3]> {
+        let (field_x0, field_x1, field_y0, field_y1, slider_x) = content_layout(self.rect);
+        let local_x = x - self.rect.x0;
+        let local_y = y - self.rect.y0;
+        if local_x >= field_x0 && local_x <= field_x1 && local_y >= field_y0 && local_y <= field_y1
+        {
+            Some(self.resolve_rgb(HsvColor {
+                hue: self.selected_hsv.hue,
+                saturation: ratio_at(local_x, field_x0, field_x1),
+                value: ratio_at(local_y, field_y0, field_y1),
+            }))
+        } else if local_x == slider_x && local_y >= field_y0 && local_y <= field_y1 {
+            Some(self.resolve_rgb(HsvColor {
+                hue: ratio_at(local_y, field_y0, field_y1),
+                saturation: 1.0,
+                value: 1.0,
+            }))
+        } else {
+            None
+        }
+    }
+
     pub fn set_selected_rgb(&mut self, rgb: [u8; 3]) {
         let snapped = self.snap_rgb(rgb);
         if snapped == self.selected_rgb {
@@ -261,6 +292,45 @@ impl ColorBlockModule {
         self.selected_hsv.hue = ratio_at(y, field_y0, field_y1);
         self.selected_rgb = self.resolve_rgb(self.selected_hsv);
         self.publish_selected();
+    }
+
+    /// Where the clamp toggle lives: the extra-gizmo slot right of the
+    /// seamless (silence) gizmo on the top border row — the same slot
+    /// pattern the drawing space uses for its wheel-mode/background
+    /// widgets (J 2026-12-11: the `#`/`*` toggle belongs with the gizmos,
+    /// not down on the hex readout row).
+    fn clamp_local_x(&self) -> i32 {
+        self.gizmos.title_start_x()
+    }
+
+    fn is_clamp_hit(rect: ModuleRect, x: i32, y: i32) -> bool {
+        let local_x = x - rect.x0;
+        let local_y = y - rect.y0;
+        let height = rect.y1 - rect.y0;
+        local_y == height - 1 && local_x == GizmoBar::standard().title_start_x()
+    }
+
+    /// The clamp toggle cell: `#` while picks snap to the indexed palette,
+    /// `*` in free-pick mode. Free mode draws vivid so it reads at a
+    /// glance; hover is vivid/heavier either way, matching the drawing
+    /// space's extra gizmos.
+    fn clamp_cell(&self, rect: ModuleRect) -> Cell {
+        let height = rect.y1 - rect.y0;
+        Cell {
+            position: CellPoint {
+                x: self.clamp_local_x(),
+                y: height - 1,
+                z: 0,
+            },
+            graphic: CellGraphic::Glyph(if self.clamped { '#' } else { '*' }),
+            color: if self.clamp_hovered || !self.clamped {
+                self.palette.get(UiColorRole::Vivid)
+            } else {
+                self.palette.get(UiColorRole::Medium)
+            },
+            weight: CellWeight::from_index_clamped(if self.clamp_hovered { 3 } else { 2 }),
+            ..Cell::default()
+        }
     }
 
     fn scroll_hue(&mut self, delta_y: f32) {
@@ -323,13 +393,13 @@ impl Module for ColorBlockModule {
             ),
             Hotspot::new(
                 ModuleRect {
-                    x0: self.rect.x0 + field_x0 + 8,
-                    y0: self.rect.y0 + field_y0 - 2,
-                    x1: self.rect.x0 + field_x0 + 8,
-                    y1: self.rect.y0 + field_y0 - 2,
+                    x0: self.rect.x0 + self.clamp_local_x(),
+                    y0: self.rect.y0 + (self.rect.y1 - self.rect.y0 - 1),
+                    x1: self.rect.x0 + self.clamp_local_x(),
+                    y1: self.rect.y0 + (self.rect.y1 - self.rect.y0 - 1),
                 },
                 "clamp toggle",
-                "click to toggle index clamping: '#' snaps picks onto the palette, '*' lets you pick any raw color (then + in the palette module adds it to the palette)",
+                "click to toggle index clamping: '#' snaps picks onto the palette, '*' lets you pick any raw color (then + in the palette module adds it to the palette). double-right-click a clamped color to remove it from the palette.",
             ),
         ];
         self.gizmos.hotspots_with(self.rect, custom)
@@ -349,7 +419,8 @@ impl Module for ColorBlockModule {
                 .decorate_panel_chrome(
                     PanelChrome::new(self.rect, &self.palette)
                         .with_title("COLOR BLOCK")
-                        .with_title_start_x(self.gizmos.title_start_x()),
+                        // +2 clears the clamp toggle cell beside the gizmo bar.
+                        .with_title_start_x(self.gizmos.title_start_x() + 2),
                     &self.palette,
                 )
                 .cells()
@@ -359,6 +430,7 @@ impl Module for ColorBlockModule {
                 self.gizmos
                     .cells(self.rect, &self.gizmo_state, &self.palette),
             );
+            cells.push(self.clamp_cell(self.rect));
         }
 
         for y in field_y0..=field_y1 {
@@ -444,26 +516,6 @@ impl Module for ColorBlockModule {
             });
         }
 
-        // Clamp widget: one toggle cell right of the hex readout — '#' when
-        // picks snap to the indexed palette, '*' when they stay raw, drawn
-        // in the palette's vivid role while unclamped so free-pick mode is
-        // visible at a glance.
-        cells.push(Cell {
-            position: CellPoint {
-                x: field_x0 + hex.chars().count() as i32 + 1,
-                y: field_y0 - 2,
-                z: 0,
-            },
-            graphic: CellGraphic::Glyph(if self.clamped { '#' } else { '*' }),
-            color: if self.clamped {
-                self.palette.get(UiColorRole::Medium)
-            } else {
-                self.palette.get(UiColorRole::Vivid)
-            },
-            weight: CellWeight::from_index_clamped(2),
-            ..Cell::default()
-        });
-
         cells.push(Cell {
             position: CellPoint {
                 x: slider_x,
@@ -482,6 +534,12 @@ impl Module for ColorBlockModule {
     fn on_pointer_event(&mut self, event: ModulePointerEvent) {
         match event {
             ModulePointerEvent::Click { x, y, .. } => {
+                // The clamp toggle sits beside the gizmo bar on the top
+                // border row; a click flips clamping and never picks.
+                if Self::is_clamp_hit(self.rect, x, y) {
+                    self.set_clamped(!self.clamped);
+                    return;
+                }
                 if let Some(outcome) = self.gizmo_state.handle_click(&self.gizmos, self.rect, x, y)
                 {
                     if outcome == GizmoClickOutcome::Gizmo(GizmoKind::Close) {
@@ -492,12 +550,6 @@ impl Module for ColorBlockModule {
                 let (field_x0, field_x1, field_y0, field_y1, slider_x) = content_layout(self.rect);
                 let local_x = x - self.rect.x0;
                 let local_y = y - self.rect.y0;
-                // The clamp toggle sits on the hex row, right of the
-                // readout; a click flips clamping and never picks a color.
-                if local_y == field_y0 - 2 && local_x == field_x0 + 8 {
-                    self.set_clamped(!self.clamped);
-                    return;
-                }
                 if local_x >= field_x0
                     && local_x <= field_x1
                     && local_y >= field_y0
@@ -511,6 +563,7 @@ impl Module for ColorBlockModule {
                 }
             }
             ModulePointerEvent::Move { x, y } => {
+                self.clamp_hovered = Self::is_clamp_hit(self.rect, x, y);
                 self.gizmo_state.note_pointer(&self.gizmos, self.rect, x, y);
                 if let Some(next_rect) = self.gizmo_state.drag_rect(x, y) {
                     self.rect = next_rect;
@@ -529,7 +582,10 @@ impl Module for ColorBlockModule {
                 self.gizmo_state.end_drag();
             }
             ModulePointerEvent::Enter => self.gizmo_state.set_hovered(true),
-            ModulePointerEvent::Leave => self.gizmo_state.set_hovered(false),
+            ModulePointerEvent::Leave => {
+                self.clamp_hovered = false;
+                self.gizmo_state.set_hovered(false);
+            }
             ModulePointerEvent::Down { .. } => {}
         }
     }
@@ -706,9 +762,10 @@ mod tests {
         let mut module = ColorBlockModule::new("block", rect(), UiPalette::default())
             .with_indexed_palette(&[[0, 0, 0], [255, 0, 0], [255, 255, 255]]);
         assert!(module.clamped());
-        // The widget draws on the hex row right of the readout.
-        let widget_x = 1 + 8;
-        let widget_y = 1;
+        // The widget is the extra gizmo right of the seamless gizmo on
+        // the top border row: title_start_x() = 9, y = height - 1 = 10.
+        let widget_x = 9;
+        let widget_y = 10;
 
         module.on_pointer_event(ModulePointerEvent::Click {
             x: widget_x,
@@ -743,12 +800,25 @@ mod tests {
         let before = module.selected_rgb();
 
         module.on_pointer_event(ModulePointerEvent::Click {
-            x: 1 + 8,
-            y: 1,
+            x: 9,
+            y: 10,
             button: ModulePointerButton::Left,
         });
 
         assert_eq!(module.selected_rgb(), before);
+    }
+
+    #[test]
+    fn the_old_hex_row_spot_no_longer_toggles_the_clamp() {
+        let mut module = ColorBlockModule::new("block", rect(), UiPalette::default())
+            .with_indexed_palette(&[[0, 0, 0], [255, 0, 0], [255, 255, 255]]);
+        // The pre-2026-12-11 widget spot: hex row, right of the readout.
+        module.on_pointer_event(ModulePointerEvent::Click {
+            x: 1 + 8,
+            y: 1,
+            button: ModulePointerButton::Left,
+        });
+        assert!(module.clamped(), "the clamp toggle moved to the gizmo row");
     }
 
     #[test]
@@ -757,8 +827,8 @@ mod tests {
             .with_indexed_palette(&[[0, 0, 0], [255, 0, 0], [255, 255, 255]]);
         let group = module.draw();
         let widget_cell = &group.cells[&CellPoint {
-            x: 1 + 8,
-            y: 1,
+            x: 9,
+            y: 10,
             z: 0,
         }];
         assert_eq!(widget_cell.graphic, CellGraphic::Glyph('#'));
@@ -767,8 +837,8 @@ mod tests {
         module.set_clamped(false);
         let group = module.draw();
         let widget_cell = &group.cells[&CellPoint {
-            x: 1 + 8,
-            y: 1,
+            x: 9,
+            y: 10,
             z: 0,
         }];
         assert_eq!(widget_cell.graphic, CellGraphic::Glyph('*'));

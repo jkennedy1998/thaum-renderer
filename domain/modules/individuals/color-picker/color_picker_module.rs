@@ -154,6 +154,33 @@ impl ColorPickerModule {
         self.selected_rgb
     }
 
+    /// The swatch color at absolute point `(x, y)`, if the point lands on a
+    /// drawn swatch — the same hit-test a click uses, without selecting.
+    /// Wrappers that need the clicked color before forwarding the event
+    /// (e.g. double-click detection keyed on the swatch) read it here.
+    pub fn rgb_at(&self, x: i32, y: i32) -> Option<[u8; 3]> {
+        let (content_x, content_y) = PanelChrome::content_origin();
+        let (columns, content_height) = swatch_layout(self.rect);
+        let local_x = x - self.rect.x0 - content_x;
+        let local_y = y - self.rect.y0 - content_y;
+        if local_x < 0
+            || local_y < 0
+            || local_x >= columns
+            || local_y >= content_height
+            || local_y < self.footer_rows
+        {
+            return None;
+        }
+        let row = content_height - 1 - local_y;
+        let order_index = (row * columns + local_x) as usize;
+        let capacity = (columns.max(0) * content_height.max(0)) as usize;
+        if order_index >= capacity || order_index >= self.indexed_palette.len() {
+            return None;
+        }
+        let index = self.display_order()[order_index];
+        Some(self.indexed_palette[index])
+    }
+
     /// The display order as palette indices — the gray ramp (dark→light)
     /// first, then hue families each running light→dark — a read view for
     /// consumers and tests mapping a display position back to a color;
