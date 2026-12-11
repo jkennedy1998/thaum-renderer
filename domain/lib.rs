@@ -65,6 +65,8 @@ pub mod module_gizmos;
 pub mod panel_chrome;
 #[path = "post-effects/post_effects.rs"]
 pub mod post_effects;
+#[path = "modules/shared/preset-list/preset_list.rs"]
+pub mod preset_list;
 #[path = "modules/shared/property-rows/property_rows.rs"]
 pub mod property_rows;
 #[path = "modules/shared/scroll-state/scroll_state.rs"]
@@ -83,6 +85,8 @@ pub mod text_entry;
 pub mod tooltip;
 #[path = "modules/individuals/ui-customization/ui_customization_module.rs"]
 pub mod ui_customization_module;
+#[path = "ui-layout-presets/ui_layout_presets.rs"]
+pub mod ui_layout_presets;
 #[path = "modules/shared/ui-palette/ui_palette.rs"]
 pub mod ui_palette;
 #[path = "persistence/ui-session-state/ui_session_state.rs"]
@@ -181,6 +185,7 @@ pub use post_effects::{
     WARBLE_POST_EFFECT_BREATH_SCROLL_RATE, WARBLE_POST_EFFECT_PRESET_NONE,
     WARBLE_POST_EFFECT_PRESET_PERLIN_SWELL, WARBLE_POST_PROCESS_SHADER_SNIPPET,
 };
+pub use preset_list::{PresetListAction, PresetListController, PRESET_RENAME_MAX_CHARS};
 pub use property_rows::{
     NumberFieldEdit, PropertyHit, PropertyMatrixColumn, PropertyMatrixSide, PropertyRow,
     PropertyRows,
@@ -194,7 +199,8 @@ pub use sprite_color_space::{
 pub use text_cells::push_text_cells;
 pub use tooltip::{tooltip_card_group, Hotspot, TooltipState, DWELL, TEXT_WRAP_COLUMNS};
 pub use ui_customization_module::UiCustomizationModule;
-pub use ui_palette::{UiColorRole, UiPalette};
+pub use ui_layout_presets::UiLayoutPreset;
+pub use ui_palette::{UiColorPreset, UiColorPresetColor, UiColorRole, UiPalette};
 pub use ui_session_state::{
     PersistedCameraUiState, PersistedModuleRect, PersistedModuleUiState,
     PersistedRendererUiSessionState, PersistedUiPaletteColor, PersistedUiPaletteState,

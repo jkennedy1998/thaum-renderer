@@ -34,6 +34,8 @@ Own the shared implementation logic that every individual module builds on: gizm
   - default
 - `click-timing/`
   - default
+- `preset-list/`
+  - default
 - `module-connectors/`
   - default
 
@@ -47,7 +49,7 @@ Own the shared implementation logic that every individual module builds on: gizm
 - `thaum-renderer/domain/camera/screen-world-remap/`
 
 ## exposed interfaces
-- `UiPalette`/`UiColorRole`, described in `ui-palette/contract.md`
+- `UiPalette`/`UiColorRole`/`UiColorPreset`, described in `ui-palette/contract.md`
 - `PanelChrome`/`PanelBorderStyle`, described in `panel-chrome/contract.md`
 - `GizmoBar`/`GizmoKind`/`GizmoState`, described in `module-gizmos/contract.md`
 - `ScrollState`, described in `scroll-state/contract.md`
@@ -56,6 +58,7 @@ Own the shared implementation logic that every individual module builds on: gizm
 - `TextEntryField`, described in `text-entry/contract.md`
 - `push_text_cells`, described in `text-cells/contract.md`
 - `DoubleClick`/`DOUBLE_CLICK_WINDOW`, described in `click-timing/contract.md`
+- `PresetListController`/`PresetListAction`, described in `preset-list/contract.md`
 - `ModuleConnector`/`ConnectorVisualState`, described in `module-connectors/contract.md`
 
 ## interface consumers
@@ -72,6 +75,7 @@ Own the shared implementation logic that every individual module builds on: gizm
 - `module-gizmos/`'s own tests, described in its contract
 - `scroll-state/`'s own tests, described in its contract
 - `scrollbar/`'s own tests, described in its contract
+- `preset-list/`'s own tests, described in its contract
 - `module-connectors/`'s own tests, described in its contract
 
 ## data

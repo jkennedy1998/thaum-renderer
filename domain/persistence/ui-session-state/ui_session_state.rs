@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Camera, CameraProjectionMode, CameraRoll, CameraSwing, CellPoint, LayerVisualizerMode,
-    LayerVisualizerProfile, ModuleRect, ParallaxProfile, PerspectiveProfile, UiColorRole,
-    UiPalette, WorldPoint,
+    LayerVisualizerProfile, ModuleRect, ParallaxProfile, PerspectiveProfile, UiColorPreset,
+    UiColorRole, UiLayoutPreset, UiPalette, WorldPoint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +193,7 @@ impl Default for PersistedUiPaletteState {
             colors: UiColorRole::ALL
                 .iter()
                 .map(|role| PersistedUiPaletteColor {
-                    role: format!("{:?}", role),
+                    role: role.persisted_name().to_string(),
                     rgb: UiPalette::default().get_rgb(*role),
                 })
                 .collect(),
@@ -207,7 +207,7 @@ impl PersistedUiPaletteState {
             colors: UiColorRole::ALL
                 .iter()
                 .map(|role| PersistedUiPaletteColor {
-                    role: format!("{:?}", role),
+                    role: role.persisted_name().to_string(),
                     rgb: palette.get_rgb(*role),
                 })
                 .collect(),
@@ -216,7 +216,7 @@ impl PersistedUiPaletteState {
 
     pub fn apply_to_runtime(&self, palette: &UiPalette) {
         for color in &self.colors {
-            if let Some(role) = ui_role_from_name(&color.role) {
+            if let Some(role) = UiColorRole::from_persisted_name(&color.role) {
                 palette.set_rgb(role, color.rgb);
             }
         }
@@ -229,6 +229,17 @@ pub struct PersistedRendererUiSessionState {
     pub modules: Vec<PersistedModuleUiState>,
     #[serde(default)]
     pub palette: PersistedUiPaletteState,
+    /// User-owned named layout library. It is independent of `palette`.
+    #[serde(default)]
+    pub layout_presets: Vec<UiLayoutPreset>,
+    /// User-owned named semantic-color library. It is independent of layout
+    /// camera/module state and of the live `palette` snapshot above.
+    #[serde(default)]
+    pub color_presets: Vec<UiColorPreset>,
+    /// Distinguishes an old/fresh session that needs its host's starter
+    /// entries from an intentional user-created empty preset library.
+    #[serde(default)]
+    pub preset_library_initialized: bool,
 }
 
 impl PersistedRendererUiSessionState {
@@ -237,7 +248,26 @@ impl PersistedRendererUiSessionState {
             camera: PersistedCameraUiState::from_runtime(camera),
             modules,
             palette: PersistedUiPaletteState::from_runtime(palette),
+            layout_presets: Vec::new(),
+            color_presets: Vec::new(),
+            preset_library_initialized: false,
         }
+    }
+
+    /// Stores a host's first-run entries exactly once. Hosts must persist the
+    /// returned state so an intentionally emptied library is never reseeded.
+    pub fn initialize_preset_library(
+        &mut self,
+        layout_presets: Vec<UiLayoutPreset>,
+        color_presets: Vec<UiColorPreset>,
+    ) -> bool {
+        if self.preset_library_initialized {
+            return false;
+        }
+        self.layout_presets = layout_presets;
+        self.color_presets = color_presets;
+        self.preset_library_initialized = true;
+        true
     }
 }
 
@@ -280,15 +310,74 @@ fn layer_visualizer_mode_from_name(name: &str) -> Option<LayerVisualizerMode> {
     }
 }
 
-fn ui_role_from_name(name: &str) -> Option<UiColorRole> {
-    match name {
-        "Background" => Some(UiColorRole::Background),
-        "Dimmest" => Some(UiColorRole::Dimmest),
-        "Medium" => Some(UiColorRole::Medium),
-        "Bright" => Some(UiColorRole::Bright),
-        "Vivid" => Some(UiColorRole::Vivid),
-        "LeftHand" => Some(UiColorRole::LeftHand),
-        "RightHand" => Some(UiColorRole::RightHand),
-        _ => None,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> PersistedRendererUiSessionState {
+        PersistedRendererUiSessionState::new(Camera::default(), Vec::new(), &UiPalette::default())
+    }
+
+    #[test]
+    fn old_session_json_loads_with_an_uninitialized_empty_preset_library() {
+        let mut legacy = serde_json::to_value(state()).expect("serialize current state");
+        let object = legacy.as_object_mut().expect("state is an object");
+        object.remove("layout_presets");
+        object.remove("color_presets");
+        object.remove("preset_library_initialized");
+
+        let restored: PersistedRendererUiSessionState =
+            serde_json::from_value(legacy).expect("load old session JSON");
+        assert!(restored.layout_presets.is_empty());
+        assert!(restored.color_presets.is_empty());
+        assert!(!restored.preset_library_initialized);
+    }
+
+    #[test]
+    fn preset_libraries_round_trip_without_color_or_layout_cross_contamination() {
+        let mut state = state();
+        let layout = UiLayoutPreset::capture("my layout", Camera::default(), Vec::new());
+        let colors = UiColorPreset::parchment();
+        assert!(state.initialize_preset_library(vec![layout.clone()], vec![colors.clone()]));
+
+        let restored: PersistedRendererUiSessionState =
+            serde_json::from_str(&serde_json::to_string(&state).expect("serialize session state"))
+                .expect("deserialize session state");
+
+        assert_eq!(restored.layout_presets, vec![layout]);
+        assert_eq!(restored.color_presets, vec![colors]);
+        assert!(restored.layout_presets[0].modules.is_empty());
+        assert!(restored.preset_library_initialized);
+    }
+
+    #[test]
+    fn initialized_but_emptied_library_cannot_be_reseeded() {
+        let mut state = state();
+        assert!(state.initialize_preset_library(
+            vec![UiLayoutPreset::capture(
+                "starter",
+                Camera::default(),
+                Vec::new()
+            )],
+            vec![UiColorPreset::navy()],
+        ));
+        state.layout_presets.clear();
+        state.color_presets.clear();
+
+        let mut restored: PersistedRendererUiSessionState = serde_json::from_str(
+            &serde_json::to_string(&state).expect("serialize emptied library"),
+        )
+        .expect("deserialize emptied library");
+        assert!(restored.preset_library_initialized);
+        assert!(!restored.initialize_preset_library(
+            vec![UiLayoutPreset::capture(
+                "replacement",
+                Camera::default(),
+                Vec::new()
+            )],
+            vec![UiColorPreset::parchment()],
+        ));
+        assert!(restored.layout_presets.is_empty());
+        assert!(restored.color_presets.is_empty());
     }
 }

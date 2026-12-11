@@ -48,6 +48,6 @@ Own the concrete modules shipped directly by thaum-renderer, reserved for module
 
 ## notes
 - `color-picker/` is the first module built here, since a grid color picker over the renderer's own canonical palette is generic across any consuming program.
-- `ui-customization/` is the next generic panel: semantic UI role editing belongs in the renderer because every consumer module already draws from the same `UiPalette` role set.
+- `ui-customization/` is the renderer's generic **UI** panel: it composes semantic role editing with host-callback-driven named layout/color libraries because every consumer module already draws from the same `UiPalette` role set.
 - next candidate, not yet built: a controls remap panel over `domain/controls/`'s `ActionBindingMap` — generic across any consuming program, so it belongs here rather than in a per-program `individuals/`.
 - consuming programs mirror this exact `domain/modules/{shared/, individuals/}` shape locally for their own app-specific modules; see `thaum-painter/domain/modules/`.

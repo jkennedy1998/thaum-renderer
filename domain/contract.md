@@ -4,7 +4,7 @@
 Own the renderer-specific design contracts for the atomic cell system, grouped render space, composition flow, global coordinate space, camera semantics, atlas intake, renderer-wide data lanes, post-effects, renderer-consumed cell slots, and the cell-to-post-effect signal language.
 
 ## owns
-- the renderer-domain split for cell, cell-group, cell-weight, cell-color, cell-graphic, atlas-intake, cell-shader, cell-texture, cell-warble, data-lanes, post-effects, cell-materials, cell-adjacency, coordinate-space, composition, camera, controls, and modules
+- the renderer-domain split for cell, cell-group, cell-weight, cell-color, cell-graphic, atlas-intake, cell-shader, cell-texture, cell-warble, data-lanes, post-effects, cell-materials, cell-adjacency, coordinate-space, composition, camera, controls, modules, reusable UI layout presets, and renderer-neutral UI session persistence
 - the broad v1 semantic boundaries for recognizable renderer reconstruction
 - renderer-owned design truth that should live in domain before implementation hardens
 
@@ -54,6 +54,10 @@ Own the renderer-specific design contracts for the atomic cell system, grouped r
 - `command-bar/`
   - default
 - `modules/`
+  - default
+- `ui-layout-presets/`
+  - default
+- `persistence/`
   - default
 
 ## contents
