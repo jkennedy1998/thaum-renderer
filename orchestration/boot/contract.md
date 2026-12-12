@@ -61,3 +61,4 @@ Own the minimal boot seam for standing up thaum-renderer usage when a reusable r
 - if boot code exists here, it should stay thin and focused on renderer bring-up only
 - the sprite-atlas pre-check must count Sided cells whose declared looks include Sprites: sided resolution happens at staging, after the pre-check, so a Sprite-only check strands staging with no atlases (mole crash, 2026-09-15)
 - visible glyphs and sprites share a GPU RGBA cell atlas: boot resolves each distinct sprite raster to a thresholded tile stretched to the resolved active cell profile, emits one whole-cell atlas quad, and leaves texture/warble bus fields continuous over that rectangle — never restore sprite texel or buffer-ring geometry
+- glyph atlas quads bleed vertically by exactly one source-tile texel while keeping their centers and horizontal footprint unchanged; this deliberately overlaps adjacent Thaum Mono rows to prevent fractional zoom raster seams

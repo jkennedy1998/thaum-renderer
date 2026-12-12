@@ -625,6 +625,56 @@ mod tests {
     }
 
     #[test]
+    fn atlas_glyph_cells_overlap_adjacent_rows_by_one_source_texel() {
+        let mut placement = GlyphAtlasPlacement::default();
+        placement.data.tile_width = 12;
+        placement.data.tile_height = 16;
+        placement.data.columns = 1;
+        placement.data.rows = 1;
+        placement.slots.insert(('A', 0), 0);
+
+        let upper = glyph_cell_to_surface_quad(
+            &placement,
+            'A',
+            0,
+            [0.0, 0.4],
+            [0.6, 0.8],
+            [1.0; 4],
+            CellTexture::none(),
+            CellWarble::none(),
+            0,
+            0,
+            test_world(),
+        )
+        .unwrap();
+        let lower = glyph_cell_to_surface_quad(
+            &placement,
+            'A',
+            0,
+            [0.0, -0.4],
+            [0.6, 0.8],
+            [1.0; 4],
+            CellTexture::none(),
+            CellWarble::none(),
+            0,
+            0,
+            test_world(),
+        )
+        .unwrap();
+
+        assert_eq!(upper.size[0], 0.6, "horizontal cell spacing is unchanged");
+        assert_eq!(
+            upper.size[1], 0.85,
+            "a 16px tile gets one texel of vertical bleed"
+        );
+        assert_eq!(upper.center, [0.0, 0.4], "overlap does not shift the row");
+        assert!(
+            upper.center[1] - upper.size[1] * 0.5 < lower.center[1] + lower.size[1] * 0.5,
+            "adjacent glyph rows overlap rather than leaving a raster seam"
+        );
+    }
+
+    #[test]
     fn textured_glyphs_emit_a_texture_buffer_around_visible_texels() {
         let quads = raster_to_surface_quads(
             &[255, 0, 255, 0],
@@ -882,11 +932,13 @@ impl GlyphAtlasPlacement {
     }
 }
 
-/// A glyph cell emits exactly one quad covering the whole 12×16 cell. The
-/// quad-pass fragment shader samples the glyph atlas for coverage (v=0 at the
-/// tile top, matching `local_uv` interpolation), while the bus and aux data
-/// cover the entire cell rect so post-pass displaced sampling needs no ring
-/// quads. See `context/glyph-atlas-geometry-reduction.md`.
+/// A glyph cell emits one atlas-sampling quad. Its vertical footprint gains
+/// one source texel so adjacent typegrid rows overlap instead of exposing
+/// fractional-rasterization seams when zoomed out. The quad-pass fragment
+/// shader samples the glyph atlas for coverage (v=0 at the tile top, matching
+/// `local_uv` interpolation), while the bus and aux data cover the entire
+/// cell rect so post-pass displaced sampling needs no ring quads. See
+/// `context/glyph-atlas-geometry-reduction.md`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sprite_cell_to_surface_quad(
     placement: &GlyphAtlasPlacement,
@@ -943,10 +995,16 @@ pub(crate) fn glyph_cell_to_surface_quad(
     let atlas_uv = placement
         .tile_uv(glyph, weight_index)
         .ok_or_else(|| anyhow::anyhow!("glyph '{glyph}' missing from the built glyph atlas"))?;
+    // A source-pixel of bleed is sufficient to cover an output-pixel seam at
+    // reduced zoom, while keeping the horizontal typegrid metric exact.
+    let vertically_overlapped_size = [
+        cell_clip_size[0],
+        cell_clip_size[1] * (1.0 + 1.0 / placement.data.tile_height.max(1) as f32),
+    ];
 
     Ok(SurfaceQuad {
         center: cell_center,
-        size: cell_clip_size,
+        size: vertically_overlapped_size,
         color,
         local_uv_corners: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
         warble_uv_corners: [

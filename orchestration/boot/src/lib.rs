@@ -2302,8 +2302,14 @@ mod tests {
         let scene = build_window_surface_scene(&state).unwrap();
         assert!(!scene.quads.is_empty());
         let cell_clip_size = cell_clip_size_for_surface(SurfaceSize::from(&state.config.window));
-        // Whole-cell quads: one per glyph cell, centered on the projected cell.
-        assert!(scene.quads.iter().all(|quad| quad.size == cell_clip_size));
+        // Whole-cell quads remain centered on the projected cell. Their
+        // vertical footprint gains one atlas source texel to cover zoomed-out
+        // raster seams between typegrid rows.
+        let glyph_row_overlap = 1.0 + 1.0 / scene.glyph_atlas.tile_height as f32;
+        assert!(scene.quads.iter().all(|quad| {
+            quad.size[0] == cell_clip_size[0]
+                && quad.size[1] == cell_clip_size[1] * glyph_row_overlap
+        }));
         assert!(scene
             .quads
             .iter()
@@ -2390,7 +2396,7 @@ mod tests {
     }
 
     #[test]
-    fn real_glyph_scene_quads_keep_the_12x16_cell_aspect_ratio() {
+    fn real_glyph_scene_quads_keep_horizontal_typegrid_metric_with_vertical_row_overlap() {
         let state = BootState {
             camera: Camera::default(),
             composition: Composition {
@@ -2420,12 +2426,14 @@ mod tests {
         let scene = build_window_surface_scene(&state).unwrap();
         assert_eq!(scene.quads.len(), 1);
         let first_quad = scene.quads.first().unwrap();
-        // One quad per cell: the quad covers the full 12×16 cell rect. The
-        // typegrid's square-on-screen property lives in the texel footprint:
-        // one texel (cell_size/12 × cell_size/16) is still square on screen.
+        // One quad per cell preserves the 12-column horizontal metric, while
+        // the vertical extent includes exactly one extra source row of bleed.
         let screen_pixel_width = first_quad.size[0] * state.config.window.width as f32 / 12.0;
         let screen_pixel_height = first_quad.size[1] * state.config.window.height as f32 / 16.0;
-        assert!((screen_pixel_width - screen_pixel_height).abs() < 0.0001);
+        assert!(
+            (screen_pixel_height - screen_pixel_width * 17.0 / 16.0).abs() < 0.0001,
+            "the 16px glyph tile gains one texel of vertical overlap"
+        );
     }
 
     #[test]
