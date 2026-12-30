@@ -32,6 +32,9 @@ Own the thaum renderer rebuild as its own repo-shaped boundary for the ASCII ren
 - `workers/`
   - default
 
+## cascade
+- profile: software
+
 ## contents
 - `context/`
   - lightweight design-truth artifacts gathered from workshop planning

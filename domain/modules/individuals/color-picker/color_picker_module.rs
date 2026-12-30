@@ -1,21 +1,94 @@
 use crate::{
     canonical_sprite_palette, title_hotspot, Cell, CellColor, CellGraphic, CellGroup,
-    CellGroupIntakeBehavior, CellPoint, GizmoBar, GizmoClickOutcome, GizmoKind, GizmoState,
-    Hotspot, Module, ModulePointerEvent, ModuleRect, PanelChrome, PersistedModuleUiState,
-    UiColorRole, UiPalette, WorldPoint,
+    CellGroupIntakeBehavior, CellPoint, CellWeight, GizmoBar, GizmoClickOutcome, GizmoKind,
+    GizmoState, Hotspot, Module, ModulePointerEvent, ModuleRect, PanelChrome,
+    PersistedModuleUiState, UiColorRole, UiPalette, WorldPoint,
 };
 
-/// `(columns, content_height)`: how many swatches fit across the content
-/// width currently available inside `rect` before wrapping to the next row
-/// (packed edge-to-edge, no gap), and how many content rows `rect` still
-/// offers the swatch grid after the footer reserve — this is what makes the
-/// list reflow on a live resize instead of assuming a fixed column count,
-/// and what both `draw()` and a click's hit-test read to line up with
-/// whatever the current size just drew. `columns` is always at least `1`,
-/// even for a `rect` too narrow to hold a full border.
-fn swatch_layout(rect: ModuleRect) -> (i32, i32) {
+/// One swatch's footprint in cells, plus how many swatches fit across the
+/// content width. The block size steps down as the palette grows so every
+/// color stays visible at a glance instead of truncating off the bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SwatchLayout {
+    block_w: i32,
+    block_h: i32,
+    columns: i32,
+    /// Content rows available above the footer reserve.
+    content_height: i32,
+    /// Local y of the grid's bottom row (the footer reserve sits below it).
+    base_y: i32,
+}
+
+impl SwatchLayout {
+    /// How many swatches this layout can hold.
+    fn capacity(&self) -> usize {
+        (self.columns.max(0) * (self.content_height.max(0) / self.block_h.max(1))) as usize
+    }
+
+    /// Top-left cell offset (within the content area) of the swatch at
+    /// `order_index` (0 = top-left). Rows aggregate downward from the top
+    /// like an ordinary top-to-bottom list.
+    fn position(&self, order_index: usize) -> (i32, i32) {
+        let order_index = order_index as i32;
+        let row = order_index / self.columns.max(1);
+        (
+            (order_index % self.columns.max(1)) * self.block_w,
+            self.base_y + self.content_height - (row + 1) * self.block_h,
+        )
+    }
+
+    /// The swatch order index under content-local `(x, y)`, if any.
+    fn order_at(&self, local_x: i32, local_y: i32) -> Option<usize> {
+        if local_x < 0
+            || local_y < self.base_y
+            || local_x >= self.columns.max(1) * self.block_w
+            || local_y >= self.base_y + self.content_height
+        {
+            return None;
+        }
+        let row = (self.base_y + self.content_height - 1 - local_y) / self.block_h.max(1);
+        let column = local_x / self.block_w.max(1);
+        let order_index = (row * self.columns.max(1) + column) as usize;
+        (order_index < self.capacity()).then_some(order_index)
+    }
+}
+
+/// One display slot: an indexed swatch, or a ghost hand color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayEntry {
+    pub rgb: [u8; 3],
+    pub ghost: bool,
+}
+
+/// Picks the largest block size that still fits every swatch in the
+/// content area above the footer reserve, stepping 3x2 -> 2x2 -> 2x1 ->
+/// 1x1. Falls back to 1x1 (truncating only when the palette exceeds the
+/// panel's absolute cell capacity) for a panel too small for anything
+/// bigger. This is what both `draw()` and a click's hit-test read, so
+/// they can never disagree about where a swatch is.
+fn swatch_layout(rect: ModuleRect, footer_rows: i32, count: usize) -> SwatchLayout {
     let (content_width, content_height) = PanelChrome::content_size(rect);
-    (content_width.max(1), content_height)
+    let content_height = (content_height - footer_rows).max(1);
+    for (block_w, block_h) in [(3, 2), (2, 2), (2, 1), (1, 1)] {
+        let columns = (content_width / block_w).max(1);
+        let rows = count.div_ceil(columns as usize).max(1) as i32;
+        if rows * block_h <= content_height {
+            return SwatchLayout {
+                block_w,
+                block_h,
+                columns,
+                content_height,
+                base_y: footer_rows.max(0),
+            };
+        }
+    }
+    SwatchLayout {
+        block_w: 1,
+        block_h: 1,
+        columns: content_width.max(1),
+        content_height,
+        base_y: footer_rows.max(0),
+    }
 }
 
 /// `(value, hue, saturation)` of one RGB color in 0..=1 / 0..360 / 0..=1
@@ -40,46 +113,25 @@ fn value_hue_saturation(rgb: [u8; 3]) -> (f32, f32, f32) {
     (value, hue, saturation)
 }
 
-/// The gray-band cutoff: colors at or below this saturation sort as the
-/// gray ramp instead of a hue family, so near-neutrals don't strand as
-/// single-color "hue families" at the far end of the wheel.
-const GRAY_SATURATION_MAX: f32 = 0.05;
-
-/// The display sort key for one color. Grays (saturation at or below the
-/// buffer zone) sort as their own dark→light value ramp ahead of every
-/// chromatic color. Chromatic colors sort hue-major — each hue family is
-/// one light→dark value ramp (saturation descending as the tie-break) —
-/// so "a darker version of this red" is always the next cell, and the
-/// panel reads as a palette breakdown: how many hue families, and whether
-/// a ramp is missing steps.
-fn color_sort_key(rgb: [u8; 3]) -> (u8, f32, f32, f32) {
+/// The display sort key for one color: value-major (lightest first), hue
+/// next, saturation descending as the tie-break. Poured into rows this
+/// makes each row a lightness band running through the hues left to
+/// right, so neighbors are close in both axes and no row starts mid-ramp
+/// the way a hue-major linear order does. Grays (hue 0, saturation 0)
+/// sit at the left edge of each band they fall in.
+fn color_sort_key(rgb: [u8; 3]) -> (f32, f32, f32) {
     let (value, hue, saturation) = value_hue_saturation(rgb);
-    if saturation <= GRAY_SATURATION_MAX {
-        (0, value, 0.0, 0.0)
-    } else {
-        (1, hue, -value, -saturation)
-    }
-}
-
-/// Where order position `order_index` (0 = top-left) lands in the flat
-/// swatch list, given how many `columns` currently fit and how tall the
-/// content area is — order index 0 is nearest the top border, so the list
-/// aggregates downward from the top like an ordinary top-to-bottom list,
-/// wrapping to the right within a row.
-fn swatch_position(order_index: usize, columns: i32, content_height: i32) -> (i32, i32) {
-    let order_index = order_index as i32;
-    let row = order_index / columns;
-    (order_index % columns, content_height - 1 - row)
+    (-value, hue, -saturation)
 }
 
 /// A flowing-list color picker drawing every color in the renderer's
-/// canonical palette as one clickable swatch, packed edge-to-edge with no
-/// gap and wrapping to fit whatever width is currently available. Display
-/// order is derived from the colors themselves — the gray ramp first
-/// (dark→light), then hue families each running light→dark — so the list
-/// never reorganizes on click; clicking only
-/// selects. Swatches that do not fit the current content size are simply
-/// not drawn or hittable until the panel is grown. Generic enough for any
+/// canonical palette as one clickable swatch block, packed edge-to-edge
+/// with no gap and wrapping to fit whatever width is currently
+/// available. Display order is derived from the colors themselves —
+/// lightness bands, lightest first, hue running left to right within
+/// each band — so the list never reorganizes on click; clicking only
+/// selects. Swatch blocks step down in size as the palette grows so
+/// every color stays visible at a glance. Generic enough for any
 /// thaum-renderer consumer, so it lives here rather than in a per-program
 /// `individuals/`. Draws itself with the shared move/close/resize/seamless
 /// gizmo bar.
@@ -91,6 +143,11 @@ pub struct ColorPickerModule {
     /// The selected swatch's raw RGB, keyed by color rather than list
     /// position so a palette swap or re-sort never loses the selection.
     selected_rgb: Option<[u8; 3]>,
+    /// Hand colors not yet in the indexed palette, drawn as ghost
+    /// swatches (`▒`) sorted into the lightness bands by their own
+    /// value/hue, so a user can see an unindexed hand color next to its
+    /// neighbors and adopt it into the palette.
+    ghost_rgbs: Vec<[u8; 3]>,
     gizmos: GizmoBar,
     gizmo_state: GizmoState,
     /// Bottom content rows a wrapper reserves for its own footer strip: the
@@ -109,6 +166,7 @@ impl ColorPickerModule {
             palette,
             selected_rgb: None,
             indexed_palette,
+            ghost_rgbs: Vec::new(),
             gizmos: GizmoBar::standard(),
             gizmo_state: GizmoState::new(),
             footer_rows: 0,
@@ -129,6 +187,52 @@ impl ColorPickerModule {
     pub fn with_footer_rows(mut self, footer_rows: i32) -> Self {
         self.footer_rows = footer_rows;
         self
+    }
+
+    /// Replaces the ghost swatches (hand colors not yet indexed). Ghosts
+    /// already in the indexed palette are dropped, as are duplicates.
+    pub fn set_ghost_rgbs(&mut self, ghost_rgbs: &[[u8; 3]]) {
+        self.ghost_rgbs = ghost_rgbs
+            .iter()
+            .copied()
+            .filter(|rgb| !self.indexed_palette.contains(rgb))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .fold(Vec::new(), |mut kept, rgb| {
+                if !kept.contains(&rgb) {
+                    kept.push(rgb);
+                }
+                kept
+            });
+    }
+
+    /// Every display slot in display order — indexed colors and ghosts
+    /// merged and sorted together by the lightness-band key, so a ghost
+    /// sits next to its nearest neighbors. `draw()`, the hotspots, and
+    /// click hit-testing all read this same list.
+    pub fn display_entries(&self) -> Vec<DisplayEntry> {
+        let mut entries: Vec<DisplayEntry> = self
+            .indexed_palette
+            .iter()
+            .copied()
+            .map(|rgb| DisplayEntry { rgb, ghost: false })
+            .chain(
+                self.ghost_rgbs
+                    .iter()
+                    .copied()
+                    .map(|rgb| DisplayEntry { rgb, ghost: true }),
+            )
+            .collect();
+        entries.sort_by(|a, b| {
+            let key_a = color_sort_key(a.rgb);
+            let key_b = color_sort_key(b.rgb);
+            key_a
+                .0
+                .total_cmp(&key_b.0)
+                .then_with(|| key_a.1.total_cmp(&key_b.1))
+                .then_with(|| key_a.2.total_cmp(&key_b.2))
+        });
+        entries
     }
 
     /// Replaces the swatch palette at runtime. The consumer owns the palette
@@ -159,33 +263,24 @@ impl ColorPickerModule {
     /// Wrappers that need the clicked color before forwarding the event
     /// (e.g. double-click detection keyed on the swatch) read it here.
     pub fn rgb_at(&self, x: i32, y: i32) -> Option<[u8; 3]> {
+        // Ghost-aware, like `draw` and hit-testing: the layout is sized
+        // by the merged display entries, so a ghost swatch hit-tests to
+        // its own rgb instead of the indexed swatch that would sit
+        // there without ghosts.
         let (content_x, content_y) = PanelChrome::content_origin();
-        let (columns, content_height) = swatch_layout(self.rect);
+        let entries = self.display_entries();
+        let layout = swatch_layout(self.rect, self.footer_rows, entries.len());
         let local_x = x - self.rect.x0 - content_x;
         let local_y = y - self.rect.y0 - content_y;
-        if local_x < 0
-            || local_y < 0
-            || local_x >= columns
-            || local_y >= content_height
-            || local_y < self.footer_rows
-        {
-            return None;
-        }
-        let row = content_height - 1 - local_y;
-        let order_index = (row * columns + local_x) as usize;
-        let capacity = (columns.max(0) * content_height.max(0)) as usize;
-        if order_index >= capacity || order_index >= self.indexed_palette.len() {
-            return None;
-        }
-        let index = self.display_order()[order_index];
-        Some(self.indexed_palette[index])
+        let order_index = layout.order_at(local_x, local_y)?;
+        entries.get(order_index).map(|entry| entry.rgb)
     }
 
-    /// The display order as palette indices — the gray ramp (dark→light)
-    /// first, then hue families each running light→dark — a read view for
-    /// consumers and tests mapping a display position back to a color;
-    /// `draw()`, the
-    /// hotspots, and click hit-testing all read this same order.
+    /// The display order as palette indices — lightness bands, lightest
+    /// first, hue running left to right within each band — a read view
+    /// for consumers and tests mapping a display position back to a
+    /// color; `draw()`, the hotspots, and click hit-testing all read
+    /// this same order.
     pub fn display_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.indexed_palette.len()).collect();
         order.sort_by(|&a, &b| {
@@ -194,12 +289,23 @@ impl ColorPickerModule {
             let key_b = color_sort_key(self.indexed_palette[b]);
             key_a
                 .0
-                .cmp(&key_b.0)
+                .total_cmp(&key_b.0)
                 .then_with(|| key_a.1.total_cmp(&key_b.1))
                 .then_with(|| key_a.2.total_cmp(&key_b.2))
-                .then_with(|| key_a.3.total_cmp(&key_b.3))
         });
         order
+    }
+
+    /// Absolute cell coordinates of the top-left cell of the display
+    /// slot at `order_index` (0 = top-left), in the same layout `draw()`
+    /// and hit-testing use — wrappers and tests click through this so
+    /// they track block sizing and ghost insertion.
+    pub fn display_position(&self, order_index: usize) -> (i32, i32) {
+        let (content_x, content_y) = PanelChrome::content_origin();
+        let entries = self.display_entries();
+        let layout = swatch_layout(self.rect, self.footer_rows, entries.len());
+        let (column, row) = layout.position(order_index);
+        (self.rect.x0 + content_x + column, self.rect.y0 + content_y + row)
     }
 
     /// Replaces the panel rect directly — for wrappers that reserve part of
@@ -214,14 +320,13 @@ impl ColorPickerModule {
     /// selection, so pressing `−` again removes the next one. An empty
     /// palette clears the selection.
     pub fn select_display_position(&mut self, order_index: usize) {
-        let count = self.indexed_palette.len();
-        if count == 0 {
+        let entries = self.display_entries();
+        if entries.is_empty() {
             self.selected_rgb = None;
             return;
         }
-        let order_index = order_index.min(count - 1);
-        let index = self.display_order()[order_index];
-        self.selected_rgb = Some(self.indexed_palette[index]);
+        let order_index = order_index.min(entries.len() - 1);
+        self.selected_rgb = Some(entries[order_index].rgb);
     }
 
     /// Whether seamless mode currently strips the border/background/title.
@@ -254,8 +359,9 @@ impl Module for ColorPickerModule {
     /// implementation.
     fn hotspots(&self) -> Vec<Hotspot> {
         let (content_x, content_y) = PanelChrome::content_origin();
-        let (columns, content_height) = swatch_layout(self.rect);
-        let capacity = (columns.max(0) * (content_height - self.footer_rows).max(0)) as usize;
+        let entries = self.display_entries();
+        let layout = swatch_layout(self.rect, self.footer_rows, entries.len());
+        let capacity = layout.capacity();
         let mut custom = vec![title_hotspot(
             self.rect,
             self.gizmos.title_start_x(),
@@ -263,21 +369,21 @@ impl Module for ColorPickerModule {
             "picks a palette color for your given hand. left click for left hand, right click for right hand.",
         )];
         custom.extend(
-            self.display_order()
+            entries
                 .into_iter()
                 .take(capacity)
                 .enumerate()
-                .map(|(order_index, index)| {
-                    let (column, row) = swatch_position(order_index, columns, content_height);
+                .map(|(order_index, entry)| {
+                    let (column, row) = layout.position(order_index);
                     let x = self.rect.x0 + content_x + column;
                     let y = self.rect.y0 + content_y + row;
-                    let rgb = self.indexed_palette[index];
+                    let rgb = entry.rgb;
                     Hotspot::new(
                         ModuleRect {
                             x0: x,
                             y0: y,
-                            x1: x,
-                            y1: y,
+                            x1: x + layout.block_w - 1,
+                            y1: y + layout.block_h - 1,
                         },
                         "color swatch",
                         format!("click to use rgb {},{},{}", rgb[0], rgb[1], rgb[2]),
@@ -294,8 +400,8 @@ impl Module for ColorPickerModule {
             z: 0,
         };
         let (content_x, content_y) = PanelChrome::content_origin();
-        let (columns, content_height) = swatch_layout(self.rect);
-        let swatches = &self.indexed_palette;
+        let entries = self.display_entries();
+        let layout = swatch_layout(self.rect, self.footer_rows, entries.len());
         let vivid = self.palette.get(UiColorRole::Vivid);
 
         let mut cells: Vec<Cell> = if self.gizmo_state.is_seamless() {
@@ -317,23 +423,31 @@ impl Module for ColorPickerModule {
             );
         }
 
-        let capacity = (columns.max(0) * content_height.max(0)) as usize;
-        cells.extend(
-            self.display_order()
-                .into_iter()
-                .take(capacity)
-                .enumerate()
-                .map(|(order_index, index)| {
-                    let (column, row) = swatch_position(order_index, columns, content_height);
-                    let rgb = swatches[index];
-                    let is_selected = self.selected_rgb == Some(rgb);
-                    Cell {
+        // Every swatch is a block of cells at the layout's block size,
+        // all at max weight so the colors read boldly; the selected
+        // swatch's block takes the vivid role color and a '◆' on its
+        // top-left cell.
+        for (order_index, entry) in entries.into_iter().take(layout.capacity()).enumerate() {
+            let (column, row) = layout.position(order_index);
+            let rgb = entry.rgb;
+            let is_selected = self.selected_rgb == Some(rgb);
+            for dy in 0..layout.block_h {
+                for dx in 0..layout.block_w {
+                    cells.push(Cell {
                         position: CellPoint {
-                            x: content_x + column,
-                            y: content_y + row,
+                            x: content_x + column + dx,
+                            y: content_y + row + dy,
                             z: 0,
                         },
-                        graphic: CellGraphic::Glyph(if is_selected { '◆' } else { '█' }),
+                        graphic: CellGraphic::Glyph(
+                            if is_selected && dx == 0 && dy == layout.block_h - 1 {
+                                '◆'
+                            } else if entry.ghost {
+                                '▒'
+                            } else {
+                                '█'
+                            },
+                        ),
                         color: if is_selected {
                             vivid.clone()
                         } else {
@@ -344,10 +458,12 @@ impl Module for ColorPickerModule {
                                 1.0,
                             ])
                         },
+                        weight: CellWeight::THREE,
                         ..Cell::default()
-                    }
-                }),
-        );
+                    });
+                }
+            }
+        }
 
         CellGroup::from_cells(origin, cells).with_intake_behavior(CellGroupIntakeBehavior::Flat2d)
     }
@@ -364,27 +480,16 @@ impl Module for ColorPickerModule {
                 }
 
                 let (content_x, content_y) = PanelChrome::content_origin();
-                let (columns, content_height) = swatch_layout(self.rect);
+                let entries = self.display_entries();
+                let layout = swatch_layout(self.rect, self.footer_rows, entries.len());
                 let local_x = x - self.rect.x0 - content_x;
                 let local_y = y - self.rect.y0 - content_y;
-                if local_x < 0
-                    || local_y < 0
-                    || local_x >= columns
-                    || local_y >= content_height
-                    || local_y < self.footer_rows
-                {
+                let Some(order_index) = layout.order_at(local_x, local_y) else {
                     return;
+                };
+                if let Some(entry) = entries.get(order_index) {
+                    self.selected_rgb = Some(entry.rgb);
                 }
-
-                let row = content_height - 1 - local_y;
-                let order_index = (row * columns + local_x) as usize;
-                let capacity = (columns.max(0) * content_height.max(0)) as usize;
-                if order_index >= capacity || order_index >= self.indexed_palette.len() {
-                    return;
-                }
-
-                let index = self.display_order()[order_index];
-                self.selected_rgb = Some(self.indexed_palette[index]);
             }
             ModulePointerEvent::Move { x, y } => {
                 self.gizmo_state.note_pointer(&self.gizmos, self.rect, x, y);
@@ -465,11 +570,15 @@ mod tests {
     }
 
     #[test]
-    fn draws_one_swatch_cell_per_canonical_palette_color() {
+    fn draws_every_canonical_palette_color_as_a_block() {
         let picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default());
         let group = picker.draw();
+        let layout = swatch_layout(picker.rect(), 0, canonical_sprite_palette().len());
 
-        assert_eq!(swatch_glyph_cells(&group), canonical_sprite_palette().len());
+        assert_eq!(
+            swatch_glyph_cells(&group),
+            canonical_sprite_palette().len() * layout.block_w as usize * layout.block_h as usize
+        );
     }
 
     #[test]
@@ -506,11 +615,12 @@ mod tests {
     #[test]
     fn clicking_a_swatch_selects_its_exact_palette_color() {
         let mut picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default());
-        // display order position 5 (row 0 nearest the top, column 5, packed
-        // with no gap) -> local (1 + 5, 1 + (content_height - 1)) = (6, 5)
+        // display order position 5, at whatever block the layout chose.
+        let layout = swatch_layout(picker.rect(), 0, canonical_sprite_palette().len());
+        let (column, row) = layout.position(5);
         picker.on_pointer_event(ModulePointerEvent::Click {
-            x: 6,
-            y: 5,
+            x: 1 + column,
+            y: 1 + row,
             button: ModulePointerButton::Left,
         });
 
@@ -635,9 +745,11 @@ mod tests {
             y: 7,
             button: ModulePointerButton::Left,
         }); // arm resize
+        let layout = swatch_layout(picker.rect(), 0, canonical_sprite_palette().len());
+        let (column, row) = layout.position(5);
         picker.on_pointer_event(ModulePointerEvent::Click {
-            x: 6,
-            y: 5,
+            x: 1 + column,
+            y: 1 + row,
             button: ModulePointerButton::Left,
         }); // swatch, not an edge
 
@@ -838,16 +950,18 @@ mod tests {
     #[test]
     fn clicking_a_swatch_reorders_nothing() {
         let mut picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default());
-        // display order position 5 (row 0, column 5) -> local (1 + 5, 1 + 4) = (6, 5)
+        let layout = swatch_layout(picker.rect(), 0, canonical_sprite_palette().len());
+        let (column, row) = layout.position(5);
         picker.on_pointer_event(ModulePointerEvent::Click {
-            x: 6,
-            y: 5,
+            x: 1 + column,
+            y: 1 + row,
             button: ModulePointerButton::Left,
         });
 
         let order = picker.display_order();
         let group = picker.draw();
-        let selected_cell = &group.cells[&CellPoint { x: 6, y: 5, z: 0 }];
+        // The '◆' marks the selected block's top-left cell.
+        let selected_cell = &group.cells[&CellPoint { x: 1 + column, y: 1 + row, z: 0 }];
         assert_eq!(selected_cell.graphic, CellGraphic::Glyph('◆'));
         assert_eq!(selected_cell.color, picker.palette.get(UiColorRole::Vivid));
 
@@ -855,8 +969,9 @@ mod tests {
         // display order puts there — the click selected, it did not move
         // anything in the list.
         let neighbor_rgb = canonical_sprite_palette()[order[6]];
+        let (neighbor_column, neighbor_row) = layout.position(6);
         assert_eq!(
-            group.cells[&CellPoint { x: 7, y: 5, z: 0 }].color,
+            group.cells[&CellPoint { x: 1 + neighbor_column, y: 1 + neighbor_row, z: 0 }].color,
             CellColor::Flat([
                 neighbor_rgb[0] as f32 / 255.0,
                 neighbor_rgb[1] as f32 / 255.0,
@@ -867,32 +982,32 @@ mod tests {
     }
 
     #[test]
-    fn display_order_sorts_the_gray_ramp_first_then_hue_major_value_ramps() {
-        // grays (including the 5%-saturation buffer zone) form a dark→light
-        // ramp first; chromatic colors then sort hue-major with a light→dark
-        // ramp inside each hue family.
+    fn display_order_sorts_lightness_bands_with_hue_running_left_to_right() {
+        // Value-major: lightest band first, hue ascending within a band,
+        // saturation descending as the tie-break. Grays (hue 0) sit at
+        // the left edge of the band they fall in.
         let picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default())
             .with_indexed_palette(&[
-                [255, 255, 255], // white — gray ramp end
-                [0, 255, 255],   // cyan — hue 180
-                [128, 0, 0],     // dark red — hue 0, value 0.5
-                [0, 0, 0],       // black — gray ramp start
-                [255, 0, 0],     // bright red — hue 0, value 1.0
-                [250, 240, 240], // near-gray — saturation 0.04, inside the buffer zone
-                [128, 128, 128], // mid gray
+                [255, 255, 255], // white — value 1.0, hue 0, saturation 0
+                [0, 255, 255],   // cyan — value 1.0, hue 180
+                [128, 0, 0],     // dark red — value 0.5, hue 0
+                [0, 0, 0],       // black — value 0.0
+                [255, 0, 0],     // bright red — value 1.0, hue 0, saturation 1.0
+                [250, 240, 240], // near-gray — value ~0.98
+                [128, 128, 128], // mid gray — value 0.5, hue 0, saturation 0
             ]);
 
         let order = picker.display_order();
         let palette = picker.indexed_palette();
-        assert_eq!(palette[order[0]], [0, 0, 0]);
-        assert_eq!(palette[order[1]], [128, 128, 128]);
-        assert_eq!(palette[order[2]], [250, 240, 240]);
-        assert_eq!(palette[order[3]], [255, 255, 255]);
-        // hue 0 family: value descending, so bright red before dark red.
-        assert_eq!(palette[order[4]], [255, 0, 0]);
-        assert_eq!(palette[order[5]], [128, 0, 0]);
-        // hue 180 family last.
-        assert_eq!(palette[order[6]], [0, 255, 255]);
+        // Lightest band: saturation breaks the hue-0 tie (red before white).
+        assert_eq!(palette[order[0]], [255, 0, 0]);
+        assert_eq!(palette[order[1]], [255, 255, 255]);
+        assert_eq!(palette[order[2]], [0, 255, 255]);
+        assert_eq!(palette[order[3]], [250, 240, 240]);
+        // Next band: dark red before mid gray on saturation.
+        assert_eq!(palette[order[4]], [128, 0, 0]);
+        assert_eq!(palette[order[5]], [128, 128, 128]);
+        assert_eq!(palette[order[6]], [0, 0, 0]);
     }
 
     #[test]
@@ -969,11 +1084,55 @@ mod tests {
     }
 
     #[test]
+    fn ghost_hand_colors_draw_as_half_blocks_sorted_into_the_bands() {
+        let mut picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default())
+            .with_indexed_palette(&[[255, 0, 0], [0, 0, 255]]);
+        picker.set_ghost_rgbs(&[[0, 255, 0], [255, 0, 0]]); // red already indexed: dropped
+        let entries = picker.display_entries();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries.iter().filter(|entry| entry.ghost).count(),
+            1,
+            "only the unindexed green is a ghost"
+        );
+        let group = picker.draw();
+        assert!(group
+            .cells
+            .values()
+            .any(|cell| cell.graphic == CellGraphic::Glyph('▒')));
+    }
+
+    #[test]
+    fn rgb_at_hit_tests_ghosts_in_their_sorted_slot() {
+        let mut picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default())
+            .with_indexed_palette(&[[255, 0, 0], [0, 0, 64]]);
+        // Gray value 128 sorts between red (255) and dark blue (64):
+        // the ghost sits in the middle, not appended at the end.
+        picker.set_ghost_rgbs(&[[128, 128, 128]]);
+        let entries = picker.display_entries();
+        assert_eq!(entries[1], DisplayEntry { rgb: [128, 128, 128], ghost: true });
+        let (ghost_x, ghost_y) = picker.display_position(1);
+        assert_eq!(picker.rgb_at(ghost_x, ghost_y), Some([128, 128, 128]));
+        let (red_x, red_y) = picker.display_position(0);
+        assert_eq!(picker.rgb_at(red_x, red_y), Some([255, 0, 0]));
+    }
+
+    #[test]
     fn custom_indexed_palette_replaces_the_default_swatches() {
         let picker = ColorPickerModule::new("picker", rect(0, 0), UiPalette::default())
             .with_indexed_palette(&[[1, 2, 3], [4, 5, 6], [7, 8, 9]]);
         let group = picker.draw();
 
-        assert_eq!(swatch_glyph_cells(&group), 3);
+        // Three swatches at the preferred 3x2 block size: 3 * 6 cells.
+        assert_eq!(swatch_glyph_cells(&group), 18);
+        // Every swatch cell draws at max weight.
+        assert!(group
+            .cells
+            .values()
+            .filter(|cell| matches!(
+                cell.graphic,
+                CellGraphic::Glyph('█') | CellGraphic::Glyph('◆')
+            ))
+            .all(|cell| cell.weight == CellWeight::THREE));
     }
 }
